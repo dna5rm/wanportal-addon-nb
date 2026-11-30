@@ -1,197 +1,139 @@
-openapi: 3.0.3
+openapi: 3.0.0
 info:
-  title: NetBox IP-Range CIDR Lookup
-  description: >-
-    Read-only lookup over the sidecar's NetBox ipam.ip-ranges data, for
-    provisioning: given an IP a server would use, find the IP range that
-    contains it, plus the tenant, site, environment, VLAN and firewall-zone
-    metadata carried on each range.
-
-    NetBox IP ranges only — this report never reads prefixes, gateways or
-    any other NetBox endpoint, and it does not return a gateway.
+  title: Server CIDR Lookup API
+  description: API for retrieving server CIDR information
   version: 1.0.0
+
 servers:
   - url: /nb/reports/cidr-lookup.php
-    description: This report (relative)
+
 paths:
   /:
     get:
-      summary: List NetBox IP ranges
-      description: >-
-        Returns every matching NetBox IP range. No parameters are required;
-        a bare call lists all ranges. The recommended provisioning lookup is
-        `contains=<IP>`: NetBox filters ip-ranges server-side so only the
-        range whose start_address/end_address spans that IP is returned.
-      operationId: lookupIpRanges
+      summary: Retrieve server CIDR information
+      description: Get server CIDR information based on various parameters
       parameters:
-        - name: format
-          in: query
+        - in: query
+          name: site
+          schema:
+            type: string
           required: true
-          description: Must be "json" for the API response.
+          description: Site identifier (e.g., "SITE")
+        - in: query
+          name: environment
           schema:
             type: string
-            enum: [json]
-        - name: contains
-          in: query
-          required: false
-          description: >-
-            Recommended lookup. An IP address (e.g. 10.1.2.3); NetBox
-            returns the range(s) containing it.
+            enum: [PROD, DEV, TEST, UAT]
+          required: true
+          default: PROD
+          description: Environment
+        - in: query
+          name: fw_zone
           schema:
             type: string
-        - name: q
-          in: query
-          required: false
-          description: Free-text search passed through to NetBox.
+          description: Firewall zone
+        - in: query
+          name: vlan_group
           schema:
             type: string
-        - name: status
-          in: query
-          required: false
-          description: NetBox status filter (e.g. active).
+          default: SERVER
+          description: VLAN group
+        - in: query
+          name: vlan_float
           schema:
-            type: string
-        - name: role
-          in: query
-          required: false
-          description: NetBox role filter.
+            type: boolean
+          description: VLAN float status
+        - in: query
+          name: vlan_nlb
           schema:
-            type: string
-        - name: tenant
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: tenant name on the range.
-            A range without a tenant does not match.
+            type: boolean
+          description: VLAN NLB status
+        - in: query
+          name: vlan_external
           schema:
-            type: string
-        - name: site
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: matches the tenant name OR
-            the custom_fields.site OR custom_fields.site_code value. A range
-            with none of those fields does not match.
-          schema:
-            type: string
-        - name: environment
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: custom_fields.environment.
-            Absent field means no match.
-          schema:
-            type: string
-        - name: vlan_id
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: custom_fields.vlan_id.
-            Absent field means no match.
-          schema:
-            type: string
-        - name: vlan_group
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: custom_fields.vlan_group.
-            Absent field means no match.
-          schema:
-            type: string
-        - name: fw_zone
-          in: query
-          required: false
-          description: >-
-            Applied after fetch, case-insensitive: matches
-            custom_fields.fw_zone OR custom_fields.firewall_zone OR
-            custom_fields.zone_color. A range with none of those fields does
-            not match.
-          schema:
-            type: string
+            type: boolean
+          description: VLAN external status
       responses:
         '200':
-          description: Successful lookup (may contain zero results).
+          description: Successful response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/LookupResult'
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  count:
+                    type: integer
+                    description: Number of results returned
+                  result:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        site:
+                          type: string
+                        cidr:
+                          type: string
+                        gateway:
+                          type: string
+                        notes:
+                          type: string
+                        available_ips:
+                          type: string
+                        environment:
+                          type: string
+                        vlan_id:
+                          type: string
+                        vlan_group:
+                          type: string
+                        vlan_external:
+                          type: boolean
+                        vlan_float:
+                          type: boolean
+                        vlan_nlb:
+                          type: boolean
+                        fw_zone:
+                          type: string
+                        vmcontrolserver:
+                          type: array
+                          items:
+                            type: string
+                          example: ["vcenter01.example", "vcenter02.example"]
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: error
+                  error:
+                    type: string
+                  count:
+                    type: integer
+                  result:
+                    type: array
+                    items: {}
         '500':
-          description: >-
-            Sidecar misconfiguration (NETBOX_URL or NETBOX_TOKEN missing).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResult'
+          description: Internal server error
         '502':
-          description: NetBox was unreachable or returned an HTTP error.
+          description: NetBox is not reachable.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResult'
-components:
-  schemas:
-    IpRange:
-      type: object
-      properties:
-        id:
-          type: integer
-          nullable: true
-        start_address:
-          type: string
-          description: Range start as stored, e.g. "10.1.0.0/24".
-        end_address:
-          type: string
-          description: Range end as stored.
-        size:
-          type: integer
-          nullable: true
-          description: Number of addresses spanned; null when it cannot be computed.
-        description:
-          type: string
-        role:
-          type: string
-          nullable: true
-        status:
-          type: string
-          nullable: true
-        tenant:
-          type: string
-          nullable: true
-        vrf:
-          type: string
-          nullable: true
-        custom_fields:
-          type: object
-          additionalProperties: true
-          description: NetBox custom fields; may be empty.
-        display_url:
-          type: string
-          description: URL of the range in the NetBox UI, when returned.
-    LookupResult:
-      type: object
-      properties:
-        status:
-          type: string
-          enum: [success]
-        count:
-          type: integer
-          description: Number of entries in result (after post-fetch filters).
-        result:
-          type: array
-          items:
-            $ref: '#/components/schemas/IpRange'
-    ErrorResult:
-      type: object
-      properties:
-        status:
-          type: string
-          enum: [error]
-        error:
-          type: string
-        count:
-          type: integer
-          enum: [0]
-        result:
-          type: array
-          items: {}
-          maxItems: 0
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: error
+                  error:
+                    type: string
+                  count:
+                    type: integer
+                  result:
+                    type: array
+                    items: {}

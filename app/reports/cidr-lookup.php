@@ -1,43 +1,29 @@
 <?php
 /**
- * reports/cidr-lookup.php — NetBox IP-range lookup (provisioning helper).
+ * reports/cidr-lookup.php — NetBox server-range lookup (provisioning).
  *
- * Modeled on the old IPControl cidr.php swagger lookup, but reads ONLY
- * the NetBox ipam.ip-ranges endpoint. Nothing else (no prefixes, no
- * gateways — NetBox does not return one on ip-ranges).
+ * Swagger contract mirrors the IPControl cidr.php API: same query
+ * parameters, same result object. Data source is ONLY the NetBox
+ * ipam.ip-ranges endpoint (never prefixes).
  *
- *   ?swagger=1        Swagger UI pointed at /nb/reports/cidr-lookup.yaml
- *   ?format=json      the API: {"status":"success","count":N,"result":[...]}
- *   anything else     HTML page: paints immediately, then loads the JSON
- *                     client-side, so NetBox is never called before the
- *                     HTML is sent.
+ *   ?swagger=1     Swagger UI pointed at /nb/reports/cidr-lookup.yaml
+ *   ?site=SITE     the API: {"status":"success","count":N,"result":[...]}
+ *   anything else  short HTML page with a link to the swagger form.
  *
- * Filters passed to NetBox as query params: contains (the main lookup:
- * an IP the server would use), q, status, role — pass through when
- * present. Pagination is limit/offset with limit 50.
+ * Environment defaults to PROD; allowed PROD, DEV, TEST, UAT. fw_zone is
+ * optional; vlan_group defaults to SERVER; vlan_float / vlan_nlb /
+ * vlan_external are optional booleans (FILTER_VALIDATE_BOOLEAN).
  *
- * Optional filters applied in PHP after the fetch (case-insensitive,
- * only when the query param is present; a row whose field is absent
- * does not match — values are never invented):
- *   tenant       tenant name
- *   site         tenant name, or custom_fields.site, or site_code
- *   environment  custom_fields.environment
- *   vlan_id      custom_fields.vlan_id
- *   vlan_group   custom_fields.vlan_group
- *   fw_zone      custom_fields.fw_zone / firewall_zone / zone_color
- *
- * JSON errors: missing NETBOX_URL/NETBOX_TOKEN -> 500; NetBox HTTP or
- * curl failure -> 502, both as {"status":"error","error":...,"count":0,
- * "result":[]}. The HTML page shows the error in its status line and
- * stays 200. TLS verification is off, matching the other reports. The
- * token itself is never returned.
+ * Errors are user-safe JSON: invalid environment -> 400; NetBox
+ * unreachable -> 502. The token is never returned. TLS verify is off,
+ * matching the other reports.
  */
 
 error_reporting(E_ALL);
 ini_set('display_errors', '0');
 
 // -------------------------------------------------------------------------
-// Configuration (same as reports/sites.php / zones.php)
+// Configuration (same pattern as the other NetBox reports)
 // -------------------------------------------------------------------------
 $nb_config_file = '/var/www/localhost/htdocs/nb/config.php';
 if (is_readable($nb_config_file)) {
@@ -52,7 +38,6 @@ if (!defined('NETBOX_TOKEN')) {
 }
 
 if (!defined('CIDR_API_BASE')) {
-    // Relative URL of this report, for the HTML status line / swagger link.
     define('CIDR_API_BASE', '/nb/reports/cidr-lookup.php');
 }
 
@@ -76,12 +61,12 @@ function cidr_fetch_page(string $endpoint, string $token, int $timeout = 30): ar
             'Accept: application/json',
         ],
     ]);
-    $response  = curl_exec($ch);
-    $httpCode  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $response = curl_exec($ch);
+    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $curlError = curl_error($ch);
     curl_close($ch);
     if ($response === false || $curlError !== '') {
-        throw new RuntimeException('Could not reach the NetBox ip-ranges endpoint (' . ($curlError !== '' ? $curlError : 'no response') . ').');
+        throw new RuntimeException('curl failed for ip-ranges: ' . $curlError);
     }
     if ($httpCode !== 200) {
         throw new RuntimeException('NetBox returned HTTP ' . $httpCode . ' for ip-ranges.');
@@ -98,10 +83,10 @@ function cidr_fetch_page(string $endpoint, string $token, int $timeout = 30): ar
  */
 function cidr_fetch_all(string $endpoint, string $token): array
 {
-    $all     = [];
-    $offset  = 0;
-    $limit   = 50;
-    $guard   = 0;
+    $all    = [];
+    $offset = 0;
+    $limit  = 50;
+    $guard  = 0;
     do {
         $sep     = str_contains($endpoint, '?') ? '&' : '?';
         $page    = cidr_fetch_page($endpoint . $sep . 'limit=' . $limit . '&offset=' . $offset, $token);
@@ -118,7 +103,7 @@ function cidr_fetch_all(string $endpoint, string $token): array
     return $all;
 }
 
-/** A related-object name (role, status, tenant, vrf), or null. */
+/** A related-object name (tenant, status, ...), or null. */
 function cidr_obj_name($obj): ?string
 {
     if (!is_array($obj)) {
@@ -131,91 +116,268 @@ function cidr_obj_name($obj): ?string
     return (string) $name;
 }
 
-/**
- * Size of the range in addresses (IPv4 exact; IPv6 best-effort by
- * byte diff, null when it cannot be computed).
- */
-function cidr_range_size(string $start, string $end): ?int
-{
-    $s = @inet_pton($start);
-    $e = @inet_pton($end);
-    if ($s === false || $e === false || strlen($s) !== strlen($e)) {
-        return null;
-    }
-    $size = 0;
-    for ($i = strlen($s) - 1; $i >= 0; $i--) {
-        $byteDiff = ord($e[$i]) - ord($s[$i]);
-        $size     = $size * 256 + $byteDiff;
-        if ($size > PHP_INT_MAX) {
-            return null;
-        }
-    }
-    return $size + 1;
-}
-
-/** Lowercase string form of a filter value for case-insensitive compare. */
+/** Lowercase trimmed string form for case-insensitive compares. */
 function cidr_norm($value): string
 {
     return mb_strtolower(trim((string) $value));
 }
 
-/** First scalar string among the given custom-field keys, or null. */
-function cidr_first_scalar(array $cf, array $keys): ?string
+/**
+ * Parse a stored custom-field value as a boolean: on/true/1/yes count as
+ * true (case-insensitive); anything else is false.
+ */
+function cidr_as_bool($value): bool
 {
-    foreach ($keys as $key) {
-        $value = $cf[$key] ?? null;
-        if (is_scalar($value) && trim((string) $value) !== '') {
-            return (string) $value;
-        }
+    if (is_bool($value)) {
+        return $value;
     }
-    return null;
+    if (is_int($value)) {
+        return $value === 1;
+    }
+    return in_array(cidr_norm($value), ['on', 'true', '1', 'yes'], true);
 }
 
 /**
- * True when a row passes every present filter. Any filter whose field is
- * absent on the row means no match — no invented values.
+ * vmcontrolserver: array passes through; a string splits on whitespace;
+ * anything else is an empty array.
  */
-function cidr_row_matches(array $row, array $filters): bool
+function cidr_as_server_list($value): array
 {
-    $tenantName = cidr_obj_name($row['tenant'] ?? null);
-    $cf         = is_array($row['custom_fields'] ?? null) ? $row['custom_fields'] : [];
+    if (is_array($value)) {
+        return array_values(array_filter(array_map('strval', $value), fn ($v) => trim($v) !== ''));
+    }
+    if (is_string($value) && trim($value) !== '') {
+        return preg_split('/\s+/', trim($value), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+    return [];
+}
 
-    foreach ($filters as $key => $want) {
-        $have = null;
-        switch ($key) {
-            case 'tenant':
-                $have = $tenantName;
+/**
+ * cidr value for a row: custom field "cidr" when set; otherwise the
+ * single aligned prefix formed by start_address/end_address when they
+ * span exactly one prefix; otherwise "start-end" with masks stripped.
+ */
+function cidr_range_cidr(string $cidrField, string $start, string $end): string
+{
+    if (trim($cidrField) !== '') {
+        return trim($cidrField);
+    }
+    $start = trim($start);
+    $end   = trim($end);
+    if ($start === '' || $end === '') {
+        return '';
+    }
+
+    $sAddr = $start;
+    $eAddr = $end;
+    $sMask = null;
+    $eMask = null;
+    if (str_contains($start, '/')) {
+        [$sAddr, $sMask] = explode('/', $start, 2);
+    }
+    if (str_contains($end, '/')) {
+        [$eAddr, $eMask] = explode('/', $end, 2);
+    }
+
+    $sBin = @inet_pton(trim($sAddr));
+    $eBin = @inet_pton(trim($eAddr));
+    if ($sBin !== false && $eBin !== false && strlen($sBin) === strlen($eBin)) {
+        // Size of the span (bignum accumulated byte-by-byte from the low end).
+        $size = 0;
+        for ($i = strlen($sBin) - 1; $i >= 0; $i--) {
+            $size = $size * 256 + (ord($eBin[$i]) - ord($sBin[$i]));
+            if ($size > PHP_INT_MAX) {
+                $size = null;
                 break;
-            case 'site':                 // tenant name OR cf.site OR cf.site_code
-                $have = $tenantName;
-                if ($have === null) {
-                    $have = cidr_first_scalar($cf, ['site', 'site_code']);
-                }
-                break;
-            case 'environment':
-                $have = cidr_first_scalar($cf, ['environment']);
-                break;
-            case 'vlan_id':
-                $have = cidr_first_scalar($cf, ['vlan_id']);
-                break;
-            case 'vlan_group':
-                $have = cidr_first_scalar($cf, ['vlan_group']);
-                break;
-            case 'fw_zone':              // fw_zone OR firewall_zone OR zone_color
-                $have = cidr_first_scalar($cf, ['fw_zone', 'firewall_zone', 'zone_color']);
-                break;
-            default:
-                $have = null;
+            }
         }
-        if ($have === null || cidr_norm($have) !== $want) {
+        $bits = strlen($sBin) * 8;
+        if ($size !== null) {
+            $size += 1; // inclusive
+            // Exactly one aligned prefix: size is a power of two and the
+            // start address is the network address of that prefix.
+            $pow  = (int) round(log((float) $size, 2));
+            $ok   = $pow >= 0 && $pow <= $bits && (1 << $pow) === $size;
+            if ($ok) {
+                $plen  = $bits - $pow;
+                $bytes = strlen($sBin);
+                $fullBytes = intdiv($plen, 8);
+                $remBits   = $plen % 8;
+                $network   = substr($sBin, 0, $fullBytes);
+                if ($remBits > 0) {
+                    $maskByte  = (0xFF << (8 - $remBits)) & 0xFF;
+                    $network  .= chr(ord($sBin[$fullBytes]) & $maskByte);
+                    $fullBytes++;
+                }
+                $network  = $network . str_repeat("\x00", $bytes - $fullBytes);
+                $aligned  = ($network & $sBin) === $network;
+                if ($aligned) {
+                    $addr = @inet_ntop($network);
+                    if ($addr !== false) {
+                        return $addr . '/' . $plen;
+                    }
+                }
+            }
+        }
+    }
+
+    // start-end with masks stripped.
+    return trim($sAddr) . '-' . trim($eAddr);
+}
+
+/**
+ * Build one result row from a NetBox ip-range record, mirroring the
+ * IPControl cidr.php SELECT. Missing custom fields are '', false, or [].
+ */
+function cidr_build_row(array $row): array
+{
+    $cf  = is_array($row['custom_fields'] ?? null) ? $row['custom_fields'] : [];
+    $str = static function (string $key) use ($cf): string {
+        $value = $cf[$key] ?? null;
+        return is_scalar($value) ? trim((string) $value) : '';
+    };
+
+    $tenantName = cidr_obj_name($row['tenant'] ?? null);
+
+    return [
+        'site'             => $str('site') !== '' ? $str('site') : ($tenantName ?? ''),
+        'cidr'             => cidr_range_cidr($str('cidr'), (string) ($row['start_address'] ?? ''), (string) ($row['end_address'] ?? '')),
+        'gateway'          => $str('gateway'),
+        'notes'            => (string) ($row['description'] ?? ''),
+        'available_ips'    => $str('available_ips'),
+        'environment'      => $str('environment'),
+        'vlan_id'          => $str('vlan_id'),
+        'vlan_group'       => $str('vlan_group'),
+        'vlan_external'    => cidr_as_bool($cf['vlan_external'] ?? false),
+        'vlan_float'       => cidr_as_bool($cf['vlan_float'] ?? false),
+        'vlan_nlb'         => cidr_as_bool($cf['vlan_nlb'] ?? false),
+        'fw_zone'          => $str('zone_color'),
+        'vmcontrolserver'  => cidr_as_server_list($cf['vmcontrolserver'] ?? null),
+    ];
+}
+
+/**
+ * True when a row passes every present filter. site (custom field site,
+ * else tenant name) and environment must both match case-insensitively;
+ * a range with neither site source does not match.
+ */
+function cidr_row_matches(array $built, array $filters): bool
+{
+    foreach ($filters as $key => $want) {
+        $have = $built[$key] ?? null;
+        if ($key === 'vlan_float' || $key === 'vlan_nlb' || $key === 'vlan_external') {
+            if ($have !== $want) {
+                return false;
+            }
+            continue;
+        }
+        if ($have === null || $have === '' || cidr_norm($have) !== cidr_norm($want)) {
             return false;
         }
     }
     return true;
 }
 
+/**
+ * The API, same trigger and shape as the IPControl handleApiRequest().
+ */
+function cidr_handle_api(): array
+{
+    $site = isset($_GET['site']) ? trim((string) $_GET['site']) : '';
+    if ($site === '') {
+        http_response_code(400);
+        return [
+            'status' => 'error',
+            'error'  => 'Missing required parameter: site.',
+            'count'  => 0,
+            'result' => [],
+        ];
+    }
+
+    $allowed_environments = ['PROD', 'DEV', 'TEST', 'UAT'];
+    $environment = isset($_GET['environment']) ? strtoupper(trim((string) $_GET['environment'])) : 'PROD';
+    if (!in_array($environment, $allowed_environments, true)) {
+        http_response_code(400);
+        return [
+            'status' => 'error',
+            'error'  => 'Invalid environment. Allowed values are: ' . implode(', ', $allowed_environments),
+            'count'  => 0,
+            'result' => [],
+        ];
+    }
+
+    $fw_zone       = isset($_GET['fw_zone']) && trim((string) $_GET['fw_zone']) !== '' ? trim((string) $_GET['fw_zone']) : null;
+    $vlan_group    = isset($_GET['vlan_group']) && trim((string) $_GET['vlan_group']) !== '' ? trim((string) $_GET['vlan_group']) : 'SERVER';
+    $vlan_float    = isset($_GET['vlan_float']) ? filter_var($_GET['vlan_float'], FILTER_VALIDATE_BOOLEAN) : null;
+    $vlan_nlb      = isset($_GET['vlan_nlb']) ? filter_var($_GET['vlan_nlb'], FILTER_VALIDATE_BOOLEAN) : null;
+    $vlan_external = isset($_GET['vlan_external']) ? filter_var($_GET['vlan_external'], FILTER_VALIDATE_BOOLEAN) : null;
+
+    if (NETBOX_URL === '' || NETBOX_TOKEN === '') {
+        error_log('cidr-lookup.php: NETBOX_URL or NETBOX_TOKEN is not set.');
+        http_response_code(502);
+        return [
+            'status' => 'error',
+            'error'  => 'NetBox is not reachable.',
+            'count'  => 0,
+            'result' => [],
+        ];
+    }
+
+    try {
+        @set_time_limit(60);
+        $raw = cidr_fetch_all(rtrim(NETBOX_URL, '/') . '/api/ipam/ip-ranges/', NETBOX_TOKEN);
+    } catch (Throwable $e) {
+        error_log('cidr-lookup.php: ' . $e->getMessage());
+        http_response_code(502);
+        return [
+            'status' => 'error',
+            'error'  => 'NetBox is not reachable.',
+            'count'  => 0,
+            'result' => [],
+        ];
+    }
+
+    $filters = [
+        'site'          => $site,
+        'environment'   => $environment,
+    ];
+    if ($fw_zone !== null) {
+        $filters['fw_zone'] = $fw_zone;
+    }
+    if ($vlan_group !== null) {
+        $filters['vlan_group'] = $vlan_group;
+    }
+    if ($vlan_float !== null) {
+        $filters['vlan_float'] = $vlan_float;
+    }
+    if ($vlan_nlb !== null) {
+        $filters['vlan_nlb'] = $vlan_nlb;
+    }
+    if ($vlan_external !== null) {
+        $filters['vlan_external'] = $vlan_external;
+    }
+
+    $result = [];
+    foreach ($raw as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $built = cidr_build_row($row);
+        if (!cidr_row_matches($built, $filters)) {
+            continue;
+        }
+        $result[] = $built;
+    }
+
+    return [
+        'status' => 'success',
+        'count'  => count($result),
+        'result' => $result,
+    ];
+}
+
 // -------------------------------------------------------------------------
-// Swagger UI (?swagger=1) — same pattern as the IPControl cidr.php block.
+// Swagger UI (?swagger=1) — same script tags as the IPControl cidr.php block.
 // -------------------------------------------------------------------------
 if (isset($_GET['swagger'])) {
     require_once __DIR__ . '/../src/chrome.php';
@@ -235,12 +397,6 @@ if (isset($_GET['swagger'])) {
     }
     ?>
     <div class="container-fluid">
-        <div class="bar" style="margin-bottom:12px;">
-            <div class="bar-title"><h1>API Documentation</h1></div>
-            <div class="bar-right">
-                <a class="btn" href="<?= CIDR_API_BASE ?>"><i class="bi bi-arrow-left"></i> Back to CIDR Lookup</a>
-            </div>
-        </div>
         <div id="swagger-ui"></div>
     </div>
 
@@ -259,149 +415,37 @@ if (isset($_GET['swagger'])) {
 }
 
 // -------------------------------------------------------------------------
-// API (?format=json) — NetBox is only reached here, never on the HTML branch.
+// API — site is the trigger, same as the IPControl handleApiRequest().
 // -------------------------------------------------------------------------
-if (isset($_GET['format']) && $_GET['format'] === 'json') {
+if (isset($_GET['site'])) {
     header('Content-Type: application/json; charset=UTF-8');
-
-    if (NETBOX_URL === '' || NETBOX_TOKEN === '') {
-        http_response_code(500);
-        echo json_encode([
-            'status' => 'error',
-            'error'  => 'NETBOX_URL or NETBOX_TOKEN is not set on this sidecar.',
-            'count'  => 0,
-            'result' => [],
-        ], JSON_UNESCAPED_SLASHES);
-        exit;
-    }
-
-    $base = rtrim(NETBOX_URL, '/');
-    try {
-        @set_time_limit(60);
-
-        // NetBox-side filters, passed through only when present.
-        $queries = [];
-        $params  = [];
-        foreach (['contains', 'q', 'status', 'role'] as $key) {
-            if (isset($_GET[$key]) && is_string($_GET[$key]) && trim($_GET[$key]) !== '') {
-                $params[$key] = trim($_GET[$key]);
-            }
-        }
-
-        // PHP-side filters (applied after fetch, case-insensitive).
-        $filters = [];
-        foreach (['tenant', 'site', 'environment', 'vlan_id', 'vlan_group', 'fw_zone'] as $key) {
-            if (isset($_GET[$key]) && is_string($_GET[$key]) && trim($_GET[$key]) !== '') {
-                $filters[$key] = cidr_norm($_GET[$key]);
-            }
-        }
-
-        $query  = http_build_query($params);
-        $raw    = cidr_fetch_all(
-            $base . '/api/ipam/ip-ranges/' . ($query !== '' ? '?' . $query : ''),
-            NETBOX_TOKEN
-        );
-
-        $result = [];
-        foreach ($raw as $row) {
-            if ($filters !== [] && !cidr_row_matches($row, $filters)) {
-                continue;
-            }
-            $cf        = is_array($row['custom_fields'] ?? null) ? $row['custom_fields'] : [];
-            $start     = trim((string) ($row['start_address'] ?? ''));
-            $end       = trim((string) ($row['end_address'] ?? ''));
-            $size      = $start !== '' && $end !== '' ? cidr_range_size($start, $end) : null;
-            $result[]  = [
-                'id'            => isset($row['id']) ? (int) $row['id'] : null,
-                'start_address' => $start,
-                'end_address'   => $end,
-                'size'          => $size,
-                'description'   => (string) ($row['description'] ?? ''),
-                'role'          => cidr_obj_name($row['role'] ?? null),
-                'status'        => cidr_obj_name($row['status'] ?? null),
-                'tenant'        => cidr_obj_name($row['tenant'] ?? null),
-                'vrf'           => cidr_obj_name($row['vrf'] ?? null),
-                'custom_fields' => $cf,
-                'display_url'   => trim((string) ($row['display_url'] ?? '')),
-            ];
-        }
-
-        echo json_encode([
-            'status' => 'success',
-            'count'  => count($result),
-            'result' => $result,
-        ], JSON_UNESCAPED_SLASHES);
-    } catch (Throwable $e) {
-        error_log('cidr-lookup.php: ' . $e->getMessage());
-        http_response_code(502);
-        echo json_encode([
-            'status' => 'error',
-            'error'  => $e->getMessage(),
-            'count'  => 0,
-            'result' => [],
-        ], JSON_UNESCAPED_SLASHES);
-    }
+    echo json_encode(cidr_handle_api(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     exit;
 }
 
 // -------------------------------------------------------------------------
-// HTML page — paints immediately; rows load client-side from ?format=json.
+// HTML page — short: what this is, and the link to the swagger form.
 // -------------------------------------------------------------------------
 require_once __DIR__ . '/../src/chrome.php';
 $embedMode = isset($_GET['embed']);
-?>
-<?php nb_chrome_head(
+nb_chrome_head(
     'CIDR Lookup',
     [
         '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">',
         '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">',
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">',
-        '<link rel="stylesheet" href="https://cdn.datatables.net/1.11.5/css/dataTables.bootstrap5.min.css">',
-    ],
-    '.bar {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 12px;
-    }
-    .bar-title h1 {
-        font-size: 17px;
-        margin: 0 6px 0 0;
-        display: inline;
-        letter-spacing: .3px;
-    }
-    .bar-right {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 12px;
-    }
-    .bar .btn {
-        background: var(--panel);
-        color: var(--text);
-        border: 1px solid var(--panel-edge);
-        border-radius: 6px;
-        padding: 3px 10px;
-        font-size: 12px;
-        cursor: pointer;
-        text-decoration: none;
-    }
-    .bar .btn:hover { border-color: var(--muted); }
-    #cidrReport a.cidr-link { color: var(--up, #6cb6ff); font-weight: 700; text-decoration: none; }
-    #cidrReport a.cidr-link:hover { text-decoration: underline; }
-    td.wrap { word-break: break-all; }'
-); ?>
-<?php if (empty($embedMode)) { nb_chrome_topnav('cidrs'); } ?>
-
+    ]
+);
+if (empty($embedMode)) {
+    nb_chrome_topnav('cidrs');
+}
+?>
 <div class="container-fluid">
     <header class="bar">
         <div class="bar-title">
             <h1>CIDR Lookup</h1>
         </div>
         <div class="bar-right">
-            <span id="cidrStatus" class="muted">Loading ranges&hellip;</span>
             <a href="?swagger=1" class="btn" title="API documentation">
                 <i class="bi bi-braces"></i> API
             </a>
@@ -409,102 +453,9 @@ $embedMode = isset($_GET['embed']);
     </header>
 
     <p class="text-muted mb-3">
-        NetBox IP ranges only (ipam/ip-ranges). Provisioning lookup:
-        add <code>?contains=&lt;IP&gt;</code> to find the range holding an address the
-        server would use.
+        Server-range lookup over NetBox IP ranges. Provisioning looks this up
+        through the <a href="?swagger=1">API documentation form</a>.
     </p>
-
-    <div id="cidrWarn" class="alert alert-warning" role="alert" hidden></div>
-
-    <div class="row">
-        <table id="cidrReport" class="table table-striped table-bordered">
-            <thead>
-                <tr>
-                    <th>Start</th>
-                    <th>End</th>
-                    <th>Size</th>
-                    <th>Description</th>
-                    <th>Role</th>
-                    <th>Status</th>
-                    <th>Tenant</th>
-                    <th>VRF</th>
-                </tr>
-            </thead>
-            <tbody>
-            </tbody>
-        </table>
-    </div>
 </div>
-
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script src="https://cdn.datatables.net/1.11.5/js/jquery.dataTables.min.js"></script>
-<script src="https://cdn.datatables.net/1.11.5/js/dataTables.bootstrap5.min.js"></script>
-<script>
-    $(document).ready(function () {
-        var dash = '\u2014';
-        function escHtml(value) {
-            if (value === null || value === undefined) return '';
-            return String(value)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
-        function cell(value) {
-            return value ? escHtml(value) : dash;
-        }
-
-        var table = $('#cidrReport').DataTable({
-            pageLength: 25,
-            order: [[0, 'asc']],
-            language: { emptyTable: 'Loading ranges\u2026' }
-        });
-        var status = document.getElementById('cidrStatus');
-        var warn = document.getElementById('cidrWarn');
-
-        // Preserve every query param except "format", which becomes json.
-        var url = new URL(window.location.href);
-        url.searchParams.set('format', 'json');
-
-        fetch(url.toString(), { headers: { 'Accept': 'application/json' } })
-            .then(function (resp) { return resp.json(); })
-            .then(function (data) {
-                if (data && data.status === 'error') {
-                    warn.hidden = false;
-                    warn.textContent = data.error || 'Unknown error.';
-                    status.textContent = 'Stopped';
-                    table.settings()[0].oLanguage.sEmptyTable = 'No data available in table';
-                    table.draw(false);
-                    return;
-                }
-                var rows = (data && data.result) || [];
-                rows.forEach(function (row) {
-                    var start = escHtml(row.start_address || '');
-                    if (row.display_url) {
-                        start = '<a class="cidr-link" href="' + escHtml(row.display_url) + '" target="_blank" rel="noopener">' + start + '</a>';
-                    }
-                    table.row.add([
-                        start,
-                        escHtml(row.end_address || ''),
-                        row.size === null || row.size === undefined ? dash : escHtml(row.size),
-                        escHtml(row.description || ''),
-                        cell(row.role),
-                        cell(row.status),
-                        cell(row.tenant),
-                        cell(row.vrf)
-                    ]);
-                });
-                table.settings()[0].oLanguage.sEmptyTable = 'No matching IP ranges.';
-                table.draw(false);
-                status.textContent = 'Loaded ' + table.rows().count() + ' range' + (table.rows().count() === 1 ? '' : 's');
-            })
-            .catch(function (err) {
-                warn.hidden = false;
-                warn.textContent = 'The report failed to load: ' + (err && err.message ? err.message : 'unknown error') + '. Refresh to retry.';
-                status.textContent = 'Stopped';
-            });
-    });
-</script>
-<?php nb_chrome_foot(); ?>
+<?php
+nb_chrome_foot();
