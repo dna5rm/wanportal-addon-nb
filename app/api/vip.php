@@ -1,6 +1,6 @@
 <?php
 /**
- * api/vip.php - VIP builder API (SPEC-vipbuilder.md, section "API")
+ * api/vip.php - VIP builder API (docs/SPEC-vipbuilder.md, section "API")
  *
  * One file, dispatched on method plus ?action=. The browser never talks
  * to NetBox directly: every page action is an API call here, and other

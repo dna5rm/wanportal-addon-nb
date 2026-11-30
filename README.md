@@ -48,7 +48,7 @@ There is no `vip_fqdn` custom field. API responses derive the hostname string
 from the `vip_ssl` link.
 
 The API spec is `app/vip-openapi.yaml`, browsable at `/nb/vip-swagger`. The
-page and its API are specified in `SPEC-vipbuilder.md`. F5 profile names and
+page and its API are specified in `docs/SPEC-vipbuilder.md`. F5 profile names and
 limit choices come from `config.php` — the `VIP_*` constants and the
 same-named environment variables; the shipped defaults are the builtin
 `/Common` objects.
@@ -68,7 +68,7 @@ warning and continues; mount your own `config.php` in that case.
 | `NETBOX_TOKEN` | NetBox API token. Used by the cloud-api config and the sites report. | yes |
 | `VAULT_PASS` | ansible-vault passphrase. Decrypts and encrypts the private key values stored in NetBox custom fields. Every certificate flow uses it. | yes |
 | `VENV_PATH` | venv location. Defaults to `/opt/ansible-venv`. | no |
-| `VIP_*` | Optional VIP builder overrides: F5 object names (`VIP_PROFILE_HTTP`, `VIP_PROFILE_TCP`, `VIP_MONITOR_TCP`, `VIP_MONITOR_PING`, `VIP_PERSIST_COOKIE`, `VIP_PERSIST_SOURCE`, `VIP_IRULE_HTTPS_REDIRECT`) and limit choices (`VIP_LIMIT_HOSTS`). See `app/config.php.example` and `SPEC-vipbuilder.md`. | no |
+| `VIP_*` | Optional VIP builder overrides: F5 object names (`VIP_PROFILE_HTTP`, `VIP_PROFILE_TCP`, `VIP_MONITOR_TCP`, `VIP_MONITOR_PING`, `VIP_PERSIST_COOKIE`, `VIP_PERSIST_SOURCE`, `VIP_IRULE_HTTPS_REDIRECT`) and limit choices (`VIP_LIMIT_HOSTS`). See `app/config.php.example` and `docs/SPEC-vipbuilder.md`. | no |
 | `CLOUD_API_BEARER_TOKEN` | Caller-facing bearer token for the cloud-api. | cloud-api auth |
 
 Secrets live in `.env` next to the compose file:

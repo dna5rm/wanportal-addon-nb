@@ -6,7 +6,7 @@ the CA has issued it, mints self-signed certificates for testing, and hands
 out whatever is on record. Everything is stored in NetBox — a certificate
 lives in the custom fields of the hostname's DNS record — so there is no
 certificate directory to back up and no repo to keep in sync. The crypto
-work itself is done by Ansible playbooks that certmgr shells out to.
+work itself is done by Ansible playbooks that certmgr shells out to. The operator and API contract is `docs/SPEC-certbuilder.md`.
 
 ## What it can do
 
@@ -65,7 +65,7 @@ not resolve yet (correct it in NetBox afterwards).
 ├── config.php.example           # Configuration template — copy to config.php
 ├── openapi.yaml                 # OpenAPI 3.0 spec for the API
 ├── swagger.html                 # Swagger UI for the spec
-├── vip.php                      # VIP builder page (see SPEC-vipbuilder.md)
+├── vip.php                      # VIP builder page (see docs/SPEC-vipbuilder.md)
 ├── vip-openapi.yaml             # OpenAPI 3.0 spec for the VIP builder API
 ├── vip-swagger.html             # Swagger UI for vip-openapi.yaml
 ├── requirements.txt             # Python deps for the Ansible playbooks
@@ -96,7 +96,7 @@ not resolve yet (correct it in NetBox afterwards).
 The same tree also hosts three more entry points behind the same mount point:
 
 - `vip.php` + `api/vip.php` — the VIP builder page and its API (see
-  `SPEC-vipbuilder.md` at the repo root and `vip-openapi.yaml`)
+  `docs/SPEC-vipbuilder.md` and `vip-openapi.yaml`)
 - `reports/` — a NetBox sites table page
 - `cloud-api/` — address reservation API (see `cloud-api/README.md`)
 
