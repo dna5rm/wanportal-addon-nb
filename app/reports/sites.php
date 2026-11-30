@@ -189,27 +189,31 @@ function normaliseSite(array $site): array {
 // -------------------------------------------------------------------------
 // Main logic
 // -------------------------------------------------------------------------
-$sites    = [];
-$errorMsg = null;
+// The ?format=json endpoint is fetched server-side as before. The HTML
+// branch never calls NetBox — it paints the chrome/header/table shell
+// immediately, then loads the rows client-side from ?format=json, so the
+// page is visible while NetBox paginates (same pattern as zones/public
+// IPs).
+$isJsonRequest = isset($_GET['format']) && $_GET['format'] === 'json';
 
-try {
-    $apiUrl   = rtrim(NETBOX_URL, '/') . '/api/dcim/sites/?limit=500&status=active';
-    $rawSites = fetchNetboxData($apiUrl, NETBOX_TOKEN);
+if ($isJsonRequest) {
+    try {
+        $apiUrl   = rtrim(NETBOX_URL, '/') . '/api/dcim/sites/?limit=500&status=active';
+        $rawSites = fetchNetboxData($apiUrl, NETBOX_TOKEN);
 
-    // Include ALL active sites — no site_id filter for OSPREY NetBox.
-    foreach ($rawSites as $site) {
-        $sites[] = normaliseSite($site);
+        // Include ALL active sites — no site_id filter for OSPREY NetBox.
+        foreach ($rawSites as $site) {
+            $sites[] = normaliseSite($site);
+        }
+
+        // Sort by ID ascending (site_id where set, else name/slug)
+        usort($sites, fn($a, $b) => strnatcasecmp($a['ID'], $b['ID']));
+
+    } catch (Exception $e) {
+        $errorMsg = $e->getMessage();
     }
 
-    // Sort by ID ascending (site_id where set, else name/slug)
-    usort($sites, fn($a, $b) => strnatcasecmp($a['ID'], $b['ID']));
-
-} catch (Exception $e) {
-    $errorMsg = $e->getMessage();
-}
-
-// Handle JSON / raw-data request
-if (isset($_GET['format']) && $_GET['format'] === 'json') {
+    // Handle JSON / raw-data request
     header('Content-Type: application/json');
     if ($errorMsg) {
         echo json_encode(['error' => $errorMsg], JSON_PRETTY_PRINT);
@@ -283,7 +287,7 @@ $embedMode = isset($_GET['embed']);
     <!-- Header Row: SPA listing bar (17px h1, flat .btn actions, same tab) -->
     <header class="bar">
         <div class="bar-title">
-            <h1>sites</h1>
+            <h1>Sites</h1>
         </div>
         <div class="bar-right">
             <?php if (isset($_SERVER['HTTP_REFERER'])): ?>
@@ -301,48 +305,26 @@ $embedMode = isset($_GET['embed']);
         </div>
     </header>
 
-    <!-- Error Alert -->
-    <?php if ($errorMsg): ?>
-        <div class="alert alert-danger" role="alert">
-            <i class="bi bi-exclamation-triangle-fill"></i>
-            <strong>Error fetching data from NetBox:</strong>
-            <?= htmlspecialchars($errorMsg) ?>
-        </div>
-    <?php endif; ?>
-
-    <!-- Data Table -->
+    <!-- NetBox fetch is client-side: paint the table shell immediately. -->
     <div class="row">
-        <?php if (!empty($sites)): ?>
-            <table id="siteReport" class="table table-striped table-bordered">
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Site</th>
-                        <th>Description</th>
-                        <th>Physical Address</th>
-                        <th>Shipping Address</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach ($sites as $idx => $row): ?>
-                        <tr data-idx="<?= (int)$idx ?>">
-                            <td><?= htmlspecialchars($row['ID']) ?></td>
-                            <td>
-                                <?= htmlspecialchars($row['SITE']) ?>
-                                <i class="bi bi-info-circle text-info site-info"
-                                   data-site-info='<?= htmlspecialchars(json_encode($row), ENT_QUOTES, 'UTF-8') ?>'
-                                   style="cursor:pointer;"></i>
-                            </td>
-                            <td><?= htmlspecialchars($row['DESCRIPTION']) ?></td>
-                            <td><?= nl2br(htmlspecialchars($row['PHYSICAL'])) ?></td>
-                            <td><?= nl2br(htmlspecialchars($row['SHIPPING'])) ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        <?php elseif (!$errorMsg): ?>
-            <p class="text-muted">No sites found.</p>
-        <?php endif; ?>
+        <div class="col-12">
+            <p id="siteLoadStatus" class="text-muted mb-1">Loading sites&hellip;</p>
+        </div>
+    </div>
+    <div class="row">
+        <table id="siteReport" class="table table-striped table-bordered">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Site</th>
+                    <th>Description</th>
+                    <th>Physical Address</th>
+                    <th>Shipping Address</th>
+                </tr>
+            </thead>
+            <tbody>
+            </tbody>
+        </table>
     </div>
 
     <!-- Site Detail Modal -->
@@ -370,19 +352,40 @@ $embedMode = isset($_GET['embed']);
 <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
 
 <script>
+// Simple HTML escaping helper
+function escHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 $(document).ready(function () {
 
-    // Initialise DataTable
-    $('#siteReport').DataTable({
-        pageLength: 25,
-        order: [[0, 'asc']],
-        dom: '<"row"<"col-sm-6"l><"col-sm-6"f>>rtip'
-    });
+    // Row payload → tbody HTML, same cells the old PHP loop emitted.
+    function renderSiteRows(sites) {
+        var html = '';
+        for (var idx = 0; idx < sites.length; idx++) {
+            var row = sites[idx];
+            html += '<tr data-idx="' + idx + '">'
+                + '<td>' + escHtml(row.ID) + '</td>'
+                + '<td>' + escHtml(row.SITE)
+                + ' <i class="bi bi-info-circle text-info site-info" data-site-info="'
+                + escHtml(JSON.stringify(row)) + '" style="cursor:pointer;"></i>'
+                + '</td>'
+                + '<td>' + escHtml(row.DESCRIPTION) + '</td>'
+                + '<td>' + String(row.PHYSICAL || '').split('\n').map(escHtml).join('<br>') + '</td>'
+                + '<td>' + String(row.SHIPPING || '').split('\n').map(escHtml).join('<br>') + '</td>'
+                + '</tr>';
+        }
+        return html;
+    }
 
-    // Initialise Bootstrap tooltips
-    $('[data-bs-toggle="tooltip"]').tooltip();
-
-    // Site info icon click → populate and show modal
+    // Site info icon click → populate and show modal (delegated, so it
+    // works on rows added later by the fetch below).
     $(document).on('click', '.site-info', function () {
         var siteData = JSON.parse($(this).attr('data-site-info'));
         var rowIdx   = $(this).closest('tr').data('idx');
@@ -455,16 +458,51 @@ $(document).ready(function () {
         $modal.modal('show');
     });
 
-    // Simple HTML escaping helper
-    function escHtml(str) {
-        if (str === null || str === undefined) return '';
-        return String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
-    }
+    // Load rows client-side from the JSON endpoint so the page paints
+    // before NetBox finishes paginating. Preserves embed and all other
+    // query params; only "format" is fixed to json.
+    var url = new URL(window.location.href);
+    url.searchParams.set('format', 'json');
+
+    fetch(url.toString(), { headers: { 'Accept': 'application/json' } })
+        .then(function (resp) {
+            if (!resp.ok) {
+                throw new Error('HTTP ' + resp.status + ' loading sites');
+            }
+            return resp.json();
+        })
+        .then(function (data) {
+            if (data && data.error) {
+                throw new Error(data.error);
+            }
+            var statusEl = document.getElementById('siteLoadStatus');
+            if (statusEl) { statusEl.remove(); }
+
+            if (!Array.isArray(data) || data.length === 0) {
+                $('#siteReport').closest('div.row').after(
+                    '<p class="text-muted">No sites found.</p>'
+                );
+                return;
+            }
+
+            // Rows first, then init DataTable on the populated table.
+            $('#siteReport tbody').html(renderSiteRows(data));
+            $('#siteReport').DataTable({
+                pageLength: 25,
+                order: [[0, 'asc']],
+                dom: '<"row"<"col-sm-6"l><"col-sm-6"f>>rtip'
+            });
+            $('[data-bs-toggle="tooltip"]').tooltip();
+        })
+        .catch(function (err) {
+            var statusEl = document.getElementById('siteLoadStatus');
+            if (statusEl) {
+                statusEl.textContent = 'Error fetching data from NetBox: ' + err.message;
+                statusEl.className = 'alert alert-danger';
+            } else {
+                console.error('Sites load failed:', err);
+            }
+        });
 });
 </script>
 <?php nb_chrome_foot(); ?>
