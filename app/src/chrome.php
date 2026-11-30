@@ -7,6 +7,7 @@
  *   - NetBox sites report /nb/reports/sites.php
  *   - NetBox zones report   /nb/reports/zones.php
  *   - NetBox NAT report   /nb/reports/nat.php
+ *   - NetBox CIDR lookup  /nb/reports/cidr-lookup.php
  *
  * Contract (all printers, all guarded against redeclaration):
  *   head(string $title = 'wanportal', array $extraHead = [], string $pageStyle = '')
@@ -171,6 +172,7 @@ JS;
             'sites'     => ['/nb/reports/sites.php', 'Sites'],
             'zones'     => ['/nb/reports/zones.php', 'Zones'],
             'nat'       => ['/nb/reports/nat.php',   'Public IPs'],
+            'cidrs'     => ['/nb/reports/cidr-lookup.php', 'CIDR Lookup'],
         ];
 
         echo "<nav class=\"topnav\">\n";
