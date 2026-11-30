@@ -138,3 +138,8 @@ Source: `app/reports/README.md` (zones portion: lines 24–36; the file title is
 ## 13. Change policy
 
 This SPEC describes behavior as found on disk on 2026-11-30. **No code changes are authorized by this document.** Any change to filters, JSON shape, or endpoint behavior requires updating `app/reports/README.md:24-36`, this SPEC, and the chrome comments (`chrome.php:8, 30, 172`) together.
+
+## Framing
+
+These three report URLs omit `X-Frame-Options` so another internal origin can iframe them. `Content-Security-Policy: frame-ancestors *` is set on that response only. Certmgr and the VIP builder still send `X-Frame-Options: SAMEORIGIN`.
+

@@ -17,7 +17,13 @@ Options -Indexes
 
 Header set X-Content-Type-Options "nosniff"
 Header set X-XSS-Protection "1; mode=block"
-Header set X-Frame-Options "SAMEORIGIN"
+# Read-only reports may be framed by other internal dashboards.
+# Certmgr and the VIP builder stay SAMEORIGIN. X-Frame-Options cannot
+# name a foreign origin, so those three URLs omit it and send
+# frame-ancestors * instead.
+SetEnvIf Request_URI "/reports/(sites|zones|nat)\.php" nb_report_frame
+Header set X-Frame-Options "SAMEORIGIN" env=!nb_report_frame
+Header set Content-Security-Policy "frame-ancestors *" env=nb_report_frame
 
 <IfModule mod_deflate.c>
     AddOutputFilterByType DEFLATE text/plain text/html text/xml text/css

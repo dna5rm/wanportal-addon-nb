@@ -95,3 +95,8 @@ Disagreements / nuances:
 - HTTP status 200 with `{"error": ...}` in JSON mode may mislead JSON consumers; behavior documented as-is.
 
 This spec describes only; it authorizes no code changes.
+
+## Framing
+
+These three report URLs omit `X-Frame-Options` so another internal origin can iframe them. `Content-Security-Policy: frame-ancestors *` is set on that response only. Certmgr and the VIP builder still send `X-Frame-Options: SAMEORIGIN`.
+

@@ -88,4 +88,9 @@ Otherwise README matches the implementation.
 7. No spec yet for how `display_url` behaves if NetBox ever omits it (current code treats empty as no-link, plain text) — behavior is defined but worth a UI decision.
 
 ## No code changes
-No files under `` were modified for this spec; it is spec-only, written to this path.
+This spec authorizes no code changes.
+
+## Framing
+
+These three report URLs omit `X-Frame-Options` so another internal origin can iframe them. `Content-Security-Policy: frame-ancestors *` is set on that response only. Certmgr and the VIP builder still send `X-Frame-Options: SAMEORIGIN`.
+
