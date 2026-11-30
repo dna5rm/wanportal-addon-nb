@@ -362,7 +362,7 @@ $embedMode = isset($_GET['embed']);
 <div class="container-fluid">
     <header class="bar">
         <div class="bar-title">
-            <h1>Zones</h1>
+            <h1>Firewall Zones</h1>
         </div>
         <div class="bar-right">
             <span id="zoneStatus" class="muted">Querying NetBox for prefixes…</span>
