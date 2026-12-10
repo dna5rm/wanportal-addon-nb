@@ -1030,6 +1030,9 @@ nb_chrome_topnav('vips');
             else if (fqdnState === 'error') { cls += ' err'; txt = 'lookup failed'; }
             fqdnLine.className = cls;
             fqdnLine.textContent = txt || '\u00a0';
+            Array.prototype.forEach.call(document.querySelectorAll('.listener-box'), function (box) {
+                if (typeof box._paintCert === 'function') box._paintCert();
+            });
         }
 
         function paintAddr() {
@@ -1459,6 +1462,7 @@ nb_chrome_topnav('vips');
                     cert.className = 'l-cert';
                 }
             };
+            box._paintCert = paintCert;
             lproto.addEventListener('change', paintCert);
             fqdnInput.addEventListener('input', paintCert);
             paintCert();
