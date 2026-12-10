@@ -246,12 +246,15 @@ function vip_ip_copies($records, $address, $services, $token) {
         $type = $ip['assigned_object_type'] ?? null;
         $group_id = isset($ip['assigned_object_id']) ? (int)$ip['assigned_object_id'] : 0;
 
+        // A non-FHRP object for the same address (unassigned, interface or
+        // device) is not a VIP candidate: skip it instead of failing.
         if ($type !== VIP_PARENT_TYPE || $group_id <= 0) {
-            return null;
+            continue;
         }
 
+        // Two IP objects on the same FHRP group is a real ambiguity.
         if (isset($seen[$group_id])) {
-            continue;
+            return null;
         }
 
         $ip_id = (int)($ip['id'] ?? 0);
@@ -1082,20 +1085,42 @@ if ($method === 'GET') {
             $services = vip_get_all('/api/ipam/services/?limit=0', $token);
 
             // The same address on several load balancers is drawn, not
-            // rejected: one copy per FHRP group. A mixed match (one assigned,
-            // one unassigned) stays a 409 ambiguity.
+            // rejected: one copy per FHRP group. A second, non-FHRP object
+            // (unassigned, interface or device) for the address is ignored
+            // whenever an FHRP assignment exists; only several FHRP-IP
+            // matches on the same group remain a 409 ambiguity.
             if ($lookup['state'] === 'ambiguous' && $fhrp_id <= 0) {
-                if ($services['state'] !== 'ok') {
-                    json_response(['error' => $services['error']], 500);
+                $fhrp_rows = [];
+
+                foreach ($lookup['records'] as $row) {
+                    $row_type = $row['assigned_object_type'] ?? null;
+                    $row_id = isset($row['assigned_object_id']) ? (int)$row['assigned_object_id'] : 0;
+
+                    if ($row_type === VIP_PARENT_TYPE && $row_id > 0) {
+                        $fhrp_rows[] = $row;
+                    }
                 }
 
-                $copies = vip_ip_copies($lookup['records'], $address, $services['results'], $token);
+                if (count($fhrp_rows) === 1) {
+                    $lookup = [
+                        'state'   => 'ok',
+                        'records' => $fhrp_rows,
+                        'count'   => 1,
+                        'error'   => null,
+                    ];
+                } elseif (count($fhrp_rows) > 1) {
+                    if ($services['state'] !== 'ok') {
+                        json_response(['error' => $services['error']], 500);
+                    }
 
-                if ($copies !== null) {
-                    json_response([
-                        'address' => $address,
-                        'copies'  => $copies,
-                    ]);
+                    $copies = vip_ip_copies($fhrp_rows, $address, $services['results'], $token);
+
+                    if ($copies !== null) {
+                        json_response([
+                            'address' => $address,
+                            'copies'  => $copies,
+                        ]);
+                    }
                 }
             }
 
