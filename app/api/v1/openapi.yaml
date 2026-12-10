@@ -1,0 +1,373 @@
+openapi: 3.0.3
+info:
+  title: VIP resource API (wanportal NetBox addon)
+  version: 1.0.0
+  description: |
+    Read and replace a NetBox L3 HTTP VIP. The natural key is
+    (FHRP group, address, listener port); the same address text on two FHRP
+    groups is two VIPs. The old `/nb/api/vip.php?action=` handler is a
+    separate, unchanged contract.
+
+    Auth: `Authorization: Bearer <NetBox token>`. The value is relayed to
+    NetBox as `Authorization: Token <value>`. Missing header or non-Bearer
+    scheme is 401.
+  license:
+    name: Internal
+servers:
+  - url: /nb/api/v1
+paths:
+  /vips:
+    get:
+      operationId: listVipsOnGroup
+      summary: Addresses on one FHRP group
+      parameters:
+        - name: fhrp_group
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Exact FHRP group name, e.g. ATL0-PRD
+      responses:
+        '200':
+          description: Group and its addresses (addresses with no listeners are not VIPs and are omitted)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fhrp_group:
+                    $ref: '#/components/schemas/FhrpGroup'
+                  count:
+                    type: integer
+                  next:
+                    nullable: true
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VipSummary'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '405':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+  /vips/{group}/{address}:
+    parameters:
+      - $ref: '#/components/parameters/Group'
+      - $ref: '#/components/parameters/Address'
+    get:
+      operationId: getVip
+      summary: One VIP and its listener set
+      responses:
+        '200':
+          description: The VIP. `listeners` and `redirects` are always separate lists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vip'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '405':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: replaceListeners
+      summary: Replace the listener set for this group and address only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VipWrite'
+      responses:
+        '200':
+          description: The stored state read back from NetBox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vip'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '405':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+  /vips/{group}/{address}/listeners/{port}:
+    parameters:
+      - $ref: '#/components/parameters/Group'
+      - $ref: '#/components/parameters/Address'
+      - name: port
+        in: path
+        required: true
+        description: Listener port, 1-65535
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 65535
+    delete:
+      operationId: deleteListener
+      summary: Delete one listener
+      description: |
+        Port 443 also deletes its tcp/80 companion redirect. Any other port
+        deletes only that service. Deleting the tcp/80 companion while a 443
+        tcp/https listener remains is 409 and deletes nothing. An absent port
+        is 200 with `deleted: false`.
+      responses:
+        '200':
+          description: Delete result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fhrp_group:
+                    $ref: '#/components/schemas/FhrpGroup'
+                  address:
+                    type: string
+                  port:
+                    type: integer
+                  deleted:
+                    type: boolean
+                  redirect_deleted:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '405':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+components:
+  parameters:
+    Group:
+      name: group
+      in: path
+      required: true
+      description: Exact FHRP group name
+      schema:
+        type: string
+    Address:
+      name: address
+      in: path
+      required: true
+      description: Bare IPv4 address. A /32 here is 400 bad_address.
+      schema:
+        type: string
+        format: ipv4
+  responses:
+    Error:
+      description: Error envelope. `code` is a closed set.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - bad_address
+                - bad_request
+                - bad_listener
+                - duplicate_port
+                - persistence_required
+                - lb_method_required
+                - empty_pool
+                - member_not_found
+                - fhrp_group_required
+                - fhrp_group_not_found
+                - dns_record_not_found
+                - token
+                - address_not_found
+                - not_found
+                - method_not_allowed
+                - redirect_protected
+                - partial_write
+                - upstream_error
+            message:
+              type: string
+            ports:
+              type: array
+              description: Only on partial_write.
+              items:
+                type: integer
+    FhrpGroup:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        protocol:
+          type: string
+    VipSummary:
+      type: object
+      properties:
+        address:
+          type: string
+        dns_name:
+          type: string
+        ports:
+          type: array
+          items:
+            type: integer
+        listener_count:
+          type: integer
+    Listener:
+      type: object
+      properties:
+        service_id:
+          type: integer
+        port:
+          type: integer
+        listener_protocol:
+          type: string
+          enum: [http, https, tcp]
+        target_protocol:
+          type: string
+          enum: [http, https, tcp]
+        node_port:
+          type: integer
+        members:
+          type: array
+          items:
+            type: string
+          description: Bare IPv4 addresses
+        persistence:
+          type: string
+          enum: [cookie, source-ip, none]
+        lb_method:
+          type: string
+          enum: [round-robin, least-connections]
+        health:
+          type: string
+          enum: [tcp, http, https]
+        server_ssl:
+          type: string
+          nullable: true
+          description: FQDN of the netbox-dns record, or null
+    Redirect:
+      type: object
+      description: Server-managed tcp/80 companion of a 443 tcp/https listener.
+      properties:
+        service_id:
+          type: integer
+        port:
+          type: integer
+          enum: [80]
+        listener_protocol:
+          type: string
+          enum: [tcp]
+        members:
+          type: array
+          items:
+            type: string
+          description: Always empty
+        persistence:
+          type: string
+          enum: [none]
+    Vip:
+      type: object
+      properties:
+        address:
+          type: string
+        dns_name:
+          type: string
+        fhrp_group:
+          $ref: '#/components/schemas/FhrpGroup'
+        listeners:
+          type: array
+          items:
+            $ref: '#/components/schemas/Listener'
+        redirects:
+          type: array
+          items:
+            $ref: '#/components/schemas/Redirect'
+    ListenerWrite:
+      type: object
+      required:
+        - port
+        - listener_protocol
+        - target_protocol
+        - node_port
+        - members
+        - persistence
+        - lb_method
+        - health
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        listener_protocol:
+          type: string
+          enum: [http, https, tcp]
+        target_protocol:
+          type: string
+          enum: [http, https, tcp]
+        node_port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        members:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Bare IPv4 addresses of existing NetBox IPs; ids are also accepted
+        persistence:
+          type: string
+          enum: [cookie, source-ip, none]
+          description: Required; the API applies no default.
+        lb_method:
+          type: string
+          enum: [round-robin, least-connections]
+          description: Required; the API applies no default.
+        health:
+          type: string
+          enum: [tcp, http, https]
+        server_ssl:
+          nullable: true
+          description: FQDN of the certificate record (or record id). Required to resolve for https; defaults to the VIP dns_name.
+    VipWrite:
+      type: object
+      required: [listeners]
+      properties:
+        dns_name:
+          type: string
+          description: Optional; patched only when it differs.
+        fhrp_group:
+          type: string
+          description: Optional; if present it must equal the path group.
+        listeners:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListenerWrite'

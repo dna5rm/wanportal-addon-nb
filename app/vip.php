@@ -1,54 +1,4 @@
 <?php
-/**
- * vip.php - VIPBUILDER :: VIP builder (wanportal /nb/ sidecar)
- *
- * Certmgr-style page: the operator types an optional SSL Common Name and a
- * VIP address, adds listeners and members, watches the live diagram, and
- * submits one build to /nb/api/vip.php. This file is ONLY the page: every
- * lookup, validation and write goes through that API with the caller's
- * NetBox token as Bearer. The API stores the build as the vip_build JSON
- * object on the existing NetBox IP address and, when an SSL Common Name is
- * set, links the DNS record both ways: vip_ssl on the IP (the DNS-record
- * object link) and vip_address on the DNS record (the IP object link);
- * without a name, vip_ssl is stored null and the DNS record is not
- * touched. The address lookup's vip_fqdn response field (the hostname
- * behind the vip_ssl link) prefills an empty SSL Common Name field, and
- * the FQDN lookup's address response field (the bare address behind the
- * record's vip_address link) prefills an empty VIP address field and
- * loads the stored build through the address path. The
- * browser never talks to NetBox directly, never calls Tower, and never
- * stores the token server-side.
- *
- * Page chrome (head, topnav, foot) comes from src/chrome.php; the SPA menu
- * child (#/addons/vips) embeds this page with ?embed=1, where the topnav
- * prints nothing (the SPA owns the bar) - exactly one header either way.
- *
- * Layout contract (mirrors frontend.php):
- *   - ONE .bar header with h1 "vip"; the diagram pane adds no second h1
- *   - embed: html/body fill the iframe (height 100%, overflow hidden);
- *     the form pane is the ONE scroll surface, the diagram never scrolls
- *   - standalone: .page-col is calc(100vh - 60px) under the chrome topnav
- *   - token colors only (--bg/--panel/--panel-edge/--text/--muted and the
- *     status hues); no literal page backgrounds in this file
- *
- * Stored vip_build custom field: a JSON object ({"build":{...}}), not a
- * string. The read-only line under the Save button shows its compact
- * one-line JSON, built live, and doubles as the paste-in import box:
- *   {"build":{"limit":[...],"ssl_key_cert":[{"name":"<fqdn>"}]?,"virtual":[...]}}
- *   - no irule key; irules only on a port-80 SSL Redirect listener
- *     (["/Common/_sys_https_redirect"], no clientssl profile on it),
- *     no analytics profile, stock monitors only
- *   - pool object on the owning listener; string pool name on a sibling
- *     that shares the pool (identical member set); mixed member ports on
- *     one listener are rejected
- *   - the virtual/pool name base is the SSL Common Name, or the VIP
- *     address when it is empty (the name is optional unless a listener
- *     carries Client SSL on a non-80 port; cookie persistence is offered
- *     only on a listener with its HTTP box checked)
- *   - F5 object names (profiles, monitors, persistence, the redirect
- *     iRule) come from vip_profile_map() in src/vip_profiles.php -
- *     builtin Common defaults, site-overridable in config.php
- */
 
 require_once __DIR__ . '/src/chrome.php';
 
@@ -56,26 +6,14 @@ if (file_exists(__DIR__ . '/config.php')) {
     require_once __DIR__ . '/config.php';
 }
 
-// Site-overridable F5 object names from vip_profile_map() (builtin Common
-// defaults): the page script emits and compares exactly these values.
-require_once __DIR__ . '/src/vip_profiles.php';
-
-// Configured Tower limit choices (VIP_LIMIT_HOSTS): an empty list keeps
-// the free-text textarea; a non-empty list renders the choice multi-select.
-// Hostnames live only in config.php / the environment, never here.
-$vipLimitOptions = vip_limit_options();
-
 $pageTitle = 'VIP Builder';
-$vipProfilesJson = json_encode(vip_profile_map(), JSON_UNESCAPED_SLASHES);
 
 nb_chrome_head($pageTitle);
 nb_chrome_topnav('vips');
 ?>
     <style>
-        /* Page frame: the bar header sits on top, the two panes share the
-         * rest of the frame. Embed fills the iframe (the SPA shell already
-         * subtracted its 56px topnav); standalone subtracts the chrome
-         * topnav (~60px) instead. */
+        /* Embed fills the iframe (the SPA shell owns its 56px topnav);
+           standalone subtracts the chrome topnav instead. */
 <?php if (nb_chrome_embed()): ?>
         html, body {
             height: 100%;
@@ -106,7 +44,6 @@ nb_chrome_topnav('vips');
             min-height: 0;
         }
 
-        /* Page header bar - the SPA .bar look; ONE h1 on this page. */
         .bar {
             display: flex;
             align-items: center;
@@ -130,7 +67,6 @@ nb_chrome_topnav('vips');
             font-size: 12px;
         }
 
-        /* Buttons: the chrome .btn face (this page ships no bootstrap css). */
         .btn {
             display: inline-flex;
             align-items: center;
@@ -150,7 +86,6 @@ nb_chrome_topnav('vips');
         .btn:hover:not(:disabled) { border-color: var(--muted); color: var(--text); }
         .btn:disabled { opacity: .65; cursor: not-allowed; }
 
-        /* Status badge in the bar-right (token faces, both themes). */
         .badge {
             display: inline-block;
             border-radius: 6px;
@@ -165,9 +100,7 @@ nb_chrome_topnav('vips');
         .badge.b-warn   { background: var(--warn-bg);   color: var(--warn);   border-color: var(--warn); }
         .badge.b-danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
 
-        /* Left pane: the ONE scroll surface (embed). Fixed 380px form
-         * column like certmgr; rows scroll internally, the page never
-         * scrolls. Both panes share the same 12px padding so tops align. */
+        /* The form pane is the ONE scroll surface. */
         #form-pane {
             width: 380px;
             min-width: 340px;
@@ -187,17 +120,10 @@ nb_chrome_topnav('vips');
             min-width: 0;
             min-height: 0;
             padding: 12px;
-            overflow: hidden; /* the diagram never gets its own scrollbar */
+            overflow-y: auto;
         }
 
-        /* 8px vertical rhythm across the form. */
         .form-group { margin-bottom: 8px; }
-
-        #token-group {
-            margin-bottom: 8px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid var(--panel-edge);
-        }
 
         .form-group label {
             display: block;
@@ -206,7 +132,6 @@ nb_chrome_topnav('vips');
             margin-bottom: 4px;
         }
 
-        /* Field face: token colors, no bootstrap css on this page. */
         .form-control {
             display: block;
             width: 100%;
@@ -230,9 +155,7 @@ nb_chrome_topnav('vips');
 
         .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-        /* Lookup status rows: the checkbox is a status indicator (never a
-         * control) + the short state line under each field. Member rows in
-         * a listener reuse the same indicator checkbox (no state line). */
+        /* The checkbox is a lookup indicator, never a control. */
         .check-row {
             display: flex;
             align-items: center;
@@ -262,13 +185,45 @@ nb_chrome_topnav('vips');
         .check-line.amb  { color: var(--warn); }
         .check-line.err  { color: var(--danger); }
 
-        /* Limit textarea (no configured choices): one hostname per line,
-         * nothing prefilled; the configured-choice multi-select is plain
-         * .form-control, so the sizing rule stays textarea-only. */
-        textarea#limit { resize: vertical; min-height: 54px; }
+        /* Load balancers are a check list, not a pick-one select: every
+           checked group gets the same listeners on save. */
+        .group-list {
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+            max-height: 168px;
+            overflow-y: auto;
+            background: var(--bg);
+            border: 1px solid var(--panel-edge);
+            border-radius: 6px;
+            padding: 5px 8px;
+        }
 
-        /* Listener rows: a compact box per listener with a members list
-         * underneath. */
+        .form-group .group-pick {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 13px;
+            font-weight: 400;
+            margin: 0;
+            padding: 2px 0;
+            cursor: pointer;
+        }
+
+        .group-pick input[type="checkbox"] {
+            flex: none;
+            width: 15px;
+            height: 15px;
+            margin: 0;
+            cursor: pointer;
+        }
+
+        .group-empty {
+            font-size: 12px;
+            color: var(--muted);
+            padding: 2px 0;
+        }
+
         .row-head {
             display: flex;
             align-items: center;
@@ -303,22 +258,32 @@ nb_chrome_topnav('vips');
             margin-bottom: 2px;
         }
 
-        .l-w-port { width: 78px; }
-        .l-w-mon  { width: 106px; }
-        .l-w-pers { width: 116px; }
+        .l-w-port   { width: 74px; }
 
-        .l-check {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            font-size: 12px;
-            color: var(--text);
-            cursor: pointer;
+        .l-port {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+        .l-port::-webkit-outer-spin-button,
+        .l-port::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        .l-w-proto  { width: 76px; }
+        .l-w-node   { width: 74px; }
+        .l-w-pers   { width: 100px; }
+        .l-w-lb     { width: 140px; }
+
+        .l-del { margin-left: auto; }
+
+        .l-cert {
+            font-size: 11px;
+            color: var(--muted);
             padding-bottom: 5px;
         }
 
-        .l-check input { margin: 0; }
-        .l-del { margin-left: auto; }
+        .l-cert.ok  { color: var(--up); }
+        .l-cert.bad { color: var(--warn); }
 
         .l-members-head {
             display: flex;
@@ -336,7 +301,6 @@ nb_chrome_topnav('vips');
         }
 
         .m-addr { flex: 1; min-width: 0; }
-        .m-port { width: 64px; }
         .m-del { padding: 3px 8px; }
 
         .form-msg {
@@ -356,8 +320,6 @@ nb_chrome_topnav('vips');
         .action-msg.warn   { color: var(--warn); }
         .action-msg.danger { color: var(--danger); }
 
-        /* Submit pins to the bottom of the left pane; the read-only stored
-         * string line sits under it (spec order: submit, then the line). */
         .submit-row {
             margin-top: auto;
             padding-top: 8px;
@@ -366,9 +328,8 @@ nb_chrome_topnav('vips');
         #submit-btn {
             background: var(--up);
             border-color: var(--up);
-            /* Ink on the theme-invariant --up fill stays literal (chrome css
-             * convention, the dark --bg value) so it reads on green in both
-             * themes. */
+            /* Ink on the theme-invariant --up fill stays literal (the dark
+               --bg value) so it reads on green in both themes. */
             color: #0e1319;
             width: 100%;
             padding: 7px 10px;
@@ -379,16 +340,7 @@ nb_chrome_topnav('vips');
             border-color: var(--text);
         }
 
-        #stored-line {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 11px;
-            white-space: pre-wrap;
-            word-break: break-all;
-            resize: vertical;
-        }
 
-        /* Right pane: the live diagram. Plain HTML/CSS boxes and connector
-         * rails; token colors only, no library, no second heading. */
         #diagram {
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
             font-size: 12px;
@@ -409,10 +361,26 @@ nb_chrome_topnav('vips');
         }
 
         .dg-limits { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 12px; }
-        .dg-client { background: var(--up-bg); border-color: var(--up); color: var(--up); max-width: 280px; overflow-wrap: anywhere; }
-        .dg-vip    { border-color: var(--up); }
-        .dg-strong { font-weight: 600; }
+        /* Box colors are role tints (lb / vip / listener / redirect), not health states. */
+        .dg-lb     { font-weight: 600; max-width: 280px; overflow-wrap: anywhere;
+                     border-color: var(--up); background: color-mix(in srgb, var(--up) 14%, var(--panel)); }
+        .dg-vip    { font-weight: 600; max-width: 280px; overflow-wrap: anywhere;
+                     border-color: #5b9cf6; background: color-mix(in srgb, #5b9cf6 14%, var(--panel)); }
+        .dg-addr   { display: block; font-weight: 400; color: var(--muted); }
         .dg-none   { color: var(--muted); border-style: dashed; }
+
+        /* One address, one head box: the DNS name under it, then a chip per
+           load balancer, so N pairs never read as N stacked copies. */
+        .dg-head      { display: block; max-width: 300px; }
+        .dg-head-addr { font-weight: 600; overflow-wrap: anywhere; }
+        .dg-chips {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px;
+            margin-top: 2px;
+        }
+        .dg-chips .chip { margin-left: 0; }
 
         .chip {
             display: inline-block;
@@ -421,31 +389,42 @@ nb_chrome_topnav('vips');
             border: 1px solid var(--panel-edge);
             border-radius: 5px;
             font-size: 11px;
+            font-weight: 400;
             color: var(--muted);
+            vertical-align: middle;
         }
 
-        .chip-up     { color: var(--up); border-color: var(--up); }
         .chip-shared { color: var(--warn); border-color: var(--warn); }
 
-        /* Connector rails: each nesting level draws a vertical rail; every
-         * node hangs off it with a short horizontal tick. */
-        .dg-branch { margin-left: 12px; padding-left: 16px; border-left: 1px solid var(--panel-edge); }
-        .dg-lists  { margin-top: 6px; padding-left: 16px; border-left: 1px solid var(--panel-edge); }
-        .dg-l      { margin: 8px 0; padding-left: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-        .dg-poolw  { margin-left: 10px; margin-top: 2px; padding-left: 16px; border-left: 1px solid var(--panel-edge); }
-        .dg-mems   { margin-left: 10px; margin-top: 2px; padding-left: 16px; border-left: 1px solid var(--panel-edge); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+        /* Listener node box: amber edge + faint amber fill, role not state. */
+        .dg-node.dg-c-row { border-color: var(--warn);
+                            background: color-mix(in srgb, var(--warn) 14%, var(--panel)); }
 
+        .dg-line { color: var(--muted); font-size: 11px; }
+        .dg-mem  { color: var(--text); }
+
+        .dg-branch { margin-left: 12px; padding-left: 16px; border-left: 1px solid var(--panel-edge); }
+        .dg-lists  { margin-top: 6px; }
+        .dg-l      { margin: 10px 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+        .dg-mems   { margin-left: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+        .dg-redirw { margin-top: 6px; }
+
+        /* Elbows pin to the node's first line, so wrapped names still connect. */
         .dg-branch > .dg-node::before,
         .dg-l > .dg-node::before,
-        .dg-poolw > .dg-node::before,
-        .dg-mems > .dg-node::before {
+        .dg-lists > .dg-node::before,
+        .dg-redirw > .dg-node::before {
             content: '';
             position: absolute;
             left: -16px;
-            top: 50%;
-            width: 12px;
+            top: 12px;
+            width: 16px;
             border-top: 1px solid var(--panel-edge);
         }
+        .dg-redirw > .dg-node::before { border-top-style: dashed; }
+        /* Redirect: dashed amber-gold tint, role-not-state, visibly a redirect. */
+        .dg-node.dg-redir { border-style: dashed; border-color: var(--warn);
+                            background: color-mix(in srgb, var(--warn) 10%, var(--panel)); color: var(--muted); }
     </style>
 
     <div class="page-col">
@@ -463,26 +442,24 @@ nb_chrome_topnav('vips');
 
         <div class="app-body">
 
-        <!-- Left pane: the form (the one scroll surface) -->
         <div id="form-pane">
 
-            <!-- NetBox token (same storage key as certmgr) -->
-            <div id="token-group" class="form-group">
-                <label for="netbox-token">NetBox API token</label>
-                <input type="password" class="form-control" id="netbox-token" placeholder="Enter your NetBox API token" required>
+            <div class="form-group">
+                <label for="netbox-token">NetBox API Token</label>
+                <input type="password" class="form-control" id="netbox-token" placeholder="Enter your NetBox API token">
             </div>
 
-            <!-- FQDN with background lookup -->
+            <!-- Names the listener services and supplies the listener
+                 certificate record (vip_server_ssl). -->
             <div class="form-group">
-                <label for="fqdn">SSL Common Name</label>
+                <label for="fqdn">VIP DNS Name (CN)</label>
                 <div class="check-row">
                     <input type="checkbox" id="fqdn-ok" class="lookup-check" disabled>
-                    <input type="text" class="form-control" id="fqdn" placeholder="optional, required for Client SSL" autocomplete="off" spellcheck="false">
+                    <input type="text" class="form-control" id="fqdn" placeholder="required for an https listener" autocomplete="off" spellcheck="false">
                 </div>
                 <div class="check-line" id="fqdn-line">&nbsp;</div>
             </div>
 
-            <!-- VIP address with background lookup -->
             <div class="form-group">
                 <label for="vip-address">VIP address</label>
                 <div class="check-row">
@@ -492,28 +469,16 @@ nb_chrome_topnav('vips');
                 <div class="check-line" id="addr-line">&nbsp;</div>
             </div>
 
-            <!-- Limit: required. With VIP_LIMIT_HOSTS configured the field
-                 is a multi-select of the configured choices (option value =
-                 the host list, one host per line; a pair stores both hosts;
-                 several choices may be selected at once and the stored list
-                 is the union of the selected options' hosts); without it, a
-                 textarea with one hostname per line. The hostnames
-                 themselves stay in config.php / the environment. -->
+            <!-- Every checked group is a load balancer the save writes to;
+                 the listeners above are the same set on each one. -->
             <div class="form-group">
-                <label for="limit">Limit</label>
-<?php if ($vipLimitOptions): ?>
-                <select id="limit" multiple size="<?php echo min(4, count($vipLimitOptions)); ?>" class="form-control">
-<?php foreach ($vipLimitOptions as $vipLimitOption): ?>
-                    <option value="<?php echo str_replace("\n", '&#10;', htmlspecialchars(implode("\n", $vipLimitOption['hosts']), ENT_QUOTES)); ?>"><?php echo htmlspecialchars($vipLimitOption['label'], ENT_QUOTES); ?></option>
-<?php endforeach; ?>
-                </select>
-                <div class="check-line">select one or more pairs.</div>
-<?php else: ?>
-                <textarea id="limit" class="form-control mono" rows="3" placeholder="one hostname per line"></textarea>
-<?php endif; ?>
+                <label id="fhrp-label">Load balancer</label>
+                <div id="fhrp-groups" class="group-list" role="group" aria-labelledby="fhrp-label">
+                    <div class="group-empty">loading load balancers…</div>
+                </div>
+                <div class="check-line" id="fhrp-line">&nbsp;</div>
             </div>
 
-            <!-- Listeners and their members -->
             <div class="form-group">
                 <div class="row-head">
                     <label>Listeners</label>
@@ -522,28 +487,17 @@ nb_chrome_topnav('vips');
                 <div id="listeners"></div>
             </div>
 
-            <div class="form-group">
-                <button id="load-btn" class="btn" type="button">Load existing</button>
-            </div>
+            
 
             <div id="form-msg" class="form-msg" hidden></div>
             <div id="action-msg" class="action-msg" hidden></div>
 
-            <!-- Submit + the live compact string (spec order: submit, line) -->
             <div class="submit-row">
                 <button id="submit-btn" class="btn" type="button" disabled>Save VIP</button>
-                <div class="form-group" style="margin-top: 8px;">
-                    <div class="row-head">
-                        <label for="stored-line">stored string (vip_build)</label>
-                        <button id="import-btn" class="btn" type="button">Import</button>
-                    </div>
-                    <textarea class="form-control mono" id="stored-line" rows="4" placeholder="paste a build string to import, or this shows the string that will be stored"></textarea>
-                </div>
             </div>
 
         </div>
 
-        <!-- Right pane: the live diagram (never scrolls) -->
         <div id="diagram-pane">
             <div id="diagram"></div>
         </div>
@@ -556,55 +510,41 @@ nb_chrome_topnav('vips');
     (function () {
         'use strict';
 
-        var TOKEN_KEY = 'wanportal-nb-token';   // same key as certmgr
-        var API = '/nb/api/vip.php';
-
-        // F5 object names from vip_profile_map() in src/vip_profiles.php
-        // (builtin Common defaults; a deployment overrides them in
-        // config.php). The page emits and compares only these values, so a
-        // config override round-trips through load/import unchanged.
-        var VIP_PROFILES = <?php echo $vipProfilesJson; ?>;
-
-        // Port 80 + a checked SSL box is the stock SSL Redirect iRule
-        // listener, not a clientssl listener.
-        function isPort80(port) { return parseInt(port, 10) === 80; }
-
-        function sslLabelFor(port) { return isPort80(port) ? 'SSL Redirect' : 'Client SSL'; }
-
-        // Pool monitor object for the row's monitor selection.
-        function monitorNameFor(mon) {
-            return (mon === 'ping' ? VIP_PROFILES.monitor_ping : VIP_PROFILES.monitor_tcp) || VIP_PROFILES.monitor_tcp;
-        }
+        var API = '/nb/api/vip.php';   // caller's Bearer token is the NetBox token
+        var LISTENER_PROTOCOLS = ['https', 'http', 'tcp'];
+        var TARGET_PROTOCOLS = ['https', 'http', 'tcp'];
+        var PERSISTENCE = [['source-ip', 'source-ip'], ['cookie', 'cookie'], ['none', 'none']];
+        var LB_METHODS = [['round-robin', 'round-robin'], ['least-connections', 'least-connections']];
 
         function $(id) { return document.getElementById(id); }
 
-        var tokenInput   = $('netbox-token');
+        var tokenInput = $('netbox-token');
         var fqdnInput    = $('fqdn');
         var addrInput    = $('vip-address');
         var fqdnOk       = $('fqdn-ok');
         var addrOk       = $('addr-ok');
         var fqdnLine     = $('fqdn-line');
         var addrLine     = $('addr-line');
-        var limitEl      = $('limit');
+        var groupList    = $('fhrp-groups');
+        var groupLine    = $('fhrp-line');
         var listenersBox = $('listeners');
         var listenerAdd  = $('listener-add');
-        var loadBtn      = $('load-btn');
-        var importBtn    = $('import-btn');
-        var submitBtn    = $('submit-btn');
-        var storedLine   = $('stored-line');
+                        var submitBtn    = $('submit-btn');
         var formMsg      = $('form-msg');
         var actionMsg    = $('action-msg');
         var badge        = $('status-badge');
         var clearBtn     = $('clear-btn');
         var diagram      = $('diagram');
 
-        // Lookup state: idle | checking | found | missing | ambiguous | error.
-        // The VIP address adds mismatch: the IP exists in NetBox but its
-        // role/status do not qualify (needs role vip + status active).
-        var fqdnState = 'idle', fqdnCount = 0, lastFqdn = null;
-        var addrState = 'idle', addrHasBuild = false, lastAddr = null, addrErr = '', addrDetail = '';
-        var rawUnparsed = null;   // a loaded vip_build that failed to parse
+        // idle | checking | found | missing | ambiguous | mismatch | error
+        var fqdnState = 'idle', fqdnCount = 0, fqdnRecord = null, lastFqdn = null;
+        var addrState = 'idle', addrDetail = '', addrGroup = null, lastAddr = null, addrErr = '', addrRoleUnset = false;
+        var addrCount = 0, filledAddr = null;
+        var addrCopies = null, addrCopiesDiffer = false;
+        var groupsState = 'idle', groupsFor = null;
         var busyFlag = false;
+        var redirectKnown = false;
+        var keepGroupChecks = false;
         var fqdnTimer = null, addrTimer = null;
 
         function norm(s) { return String(s || '').trim().toLowerCase(); }
@@ -617,73 +557,39 @@ nb_chrome_topnav('vips');
             return n;
         }
 
-        // ---------- limit field (textarea, or multi-select of choices) ----------
-        // The PHP page renders the free-text textarea when the deployment
-        // configures no VIP_LIMIT_HOSTS choices, else a <select id="limit"
-        // multiple> whose option values are the host lists (one host per
-        // line). Several options can be selected at once.
-        // readLimit()/writeLimit() are the only code that touches the field,
-        // so both faces behave identically and build.limit stays an array
-        // of hostname strings.
-        var limitMode = limitEl && limitEl.tagName === 'SELECT' ? 'select' : 'textarea';
+        function getTok() { return trim(tokenInput.value); }
 
-        // The hostnames the limit field currently holds ([] when empty):
-        // textarea lines, or the union of the selected options' hosts in
-        // config order, de-duplicated (first occurrence wins).
-        function readLimit() {
-            if (limitMode !== 'select') {
-                var raw = String(limitEl.value || '');
-                return raw.split('\n').map(trim).filter(function (s) { return s !== ''; });
-            }
-            var seen = {}, out = [];
-            Array.prototype.forEach.call(limitEl.options, function (o) {
-                if (!o.selected) return;
-                o.value.split('\n').map(trim).filter(function (s) { return s !== ''; })
-                    .forEach(function (h) {
-                        var k = h.toLowerCase();
-                        if (!seen[k]) { seen[k] = true; out.push(h); }
-                    });
-            });
-            return out;
+        // The token box persists in the browser only, under the key CertMgr
+        // uses; it is never written into the page text.
+        var TOKEN_KEY = 'wanportal-nb-token';
+        function saveTok() {
+            var t = getTok();
+            try {
+                if (t) window.localStorage.setItem(TOKEN_KEY, t);
+                else window.localStorage.removeItem(TOKEN_KEY);
+            } catch (e) { /* private mode / disabled storage: token just won't persist */ }
         }
 
-        // Fill the limit field from a host list: textarea text, or — in the
-        // multi-select — every option whose hosts are ALL present in the
-        // list (an option with a missing host is not selected; an option is
-        // never invented). Hosts matching no option queue a short warning
-        // naming them for the next status message; the matched selections
-        // are not cleared.
-        var limitWarnPending = null;
-
-        function writeLimit(hosts) {
-            var list = (hosts || []).map(trim).filter(function (s) { return s !== ''; });
-            if (limitMode !== 'select') {
-                limitEl.value = list.join('\n');
-                return;
-            }
-            var low = function (s) { return s.toLowerCase(); };
-            var have = {}, covered = {};
-            list.forEach(function (h) { have[low(h)] = true; });
-            Array.prototype.forEach.call(limitEl.options, function (o) {
-                var oHosts = o.value.split('\n').map(trim).filter(function (s) { return s !== ''; });
-                var all = oHosts.length > 0 && oHosts.every(function (h) { return have[low(h)]; });
-                o.selected = all;
-                if (all) oHosts.forEach(function (h) { covered[low(h)] = true; });
-            });
-            var unmatched = list.filter(function (h) { return !covered[low(h)]; });
-            if (unmatched.length) {
-                limitWarnPending = 'loaded limit (' + unmatched.join(', ') + ') not covered by the configured limit choices';
-            }
+        // A bare IPv4 address or the same address with /32; anything else invalid.
+        function addrBare(s) {
+            s = trim(s);
+            if (/^\/\d+/.test(s)) return '';
+            var i = s.indexOf('/');
+            if (i === -1) return s;
+            if (s.slice(i + 1) !== '32') return '';
+            return s.slice(0, i);
         }
-
-        // ---------- API client (Bearer token, JSON; never NetBox direct) ----------
 
         function apiCall(method, qs, body) {
             var headers = {
-                'Authorization': 'Bearer ' + trim(tokenInput.value),
                 'Accept': 'application/json'
             };
             if (body) headers['Content-Type'] = 'application/json';
+            // No token in the box: fail here instead of hitting the API.
+            if (!getTok()) {
+                return Promise.resolve({ status: 0, body: null, text: 'NetBox API token is required' });
+            }
+            headers['Authorization'] = 'Bearer ' + getTok();
             return fetch(API + '?' + qs, {
                 method: method,
                 headers: headers,
@@ -703,28 +609,124 @@ nb_chrome_topnav('vips');
             return 'unknown error';
         }
 
-        // ---------- token persistence (client-side only) ----------
+        function loadGroups() {
+            if (!getTok()) {
+                groupsState = 'idle';
+                groupList.textContent = '';
+                groupList.appendChild(el('div', 'group-empty', 'enter your NetBox API token'));
+                paintGroup('enter your NetBox API token to load load balancers');
+                return;
+            }
+            if (groupsFor !== null && groupsState === 'found') return;
+            groupsFor = true;
+            groupsState = 'checking';
+            paintGroup();
 
-        function restoreToken() {
-            var v = null;
-            try { v = localStorage.getItem(TOKEN_KEY); } catch (e) { v = null; }
-            if (v) tokenInput.value = v;
+            apiCall('GET', 'action=fhrp-groups').then(function (r) {
+                var keep = checkedGroups().map(function (g) { return g.id; });
+
+                if (r.status !== 200 || !r.body || !Array.isArray(r.body.groups)) {
+                    groupsState = 'error';
+                    groupList.textContent = '';
+                    groupList.appendChild(el('div', 'group-empty', 'load balancers failed to load'));
+                    paintGroup(errText(r));
+                    refreshUI();
+                    return;
+                }
+
+                groupsState = 'found';
+                groupList.textContent = '';
+
+                if (!r.body.groups.length) {
+                    groupList.appendChild(el('div', 'group-empty', 'no load balancers in NetBox'));
+                }
+
+                r.body.groups.forEach(function (g) {
+                    addGroupBox({ id: g.id, name: g.name });
+                });
+
+                if (keep.length) setCheckedGroups(keep);
+                paintGroup();
+                refreshUI();
+            }).catch(function (e) {
+                groupsState = 'error';
+                groupList.textContent = '';
+                groupList.appendChild(el('div', 'group-empty', 'load balancers failed to load'));
+                paintGroup(e && e.message ? e.message : 'load balancers failed to load');
+                refreshUI();
+            });
         }
 
-        function saveToken() {
-            var v = trim(tokenInput.value);
-            try {
-                if (v) localStorage.setItem(TOKEN_KEY, v);
-                else localStorage.removeItem(TOKEN_KEY);
-            } catch (e) { /* storage may throw; the field still works */ }
-            // a new token invalidates previous lookup results
-            lastFqdn = null; lastAddr = null;
-            scheduleFqdn(); scheduleAddr();
-            recheckMembers();
-            refreshUI();
+        function addGroupBox(g) {
+            var wrap = el('label', 'group-pick');
+            var box = el('input', 'group-box');
+            box.type = 'checkbox';
+            box.value = String(g.id);
+            box.setAttribute('data-name', g.name || ('group ' + g.id));
+            wrap.appendChild(box);
+            wrap.appendChild(el('span', '', g.name || ('group ' + g.id)));
+            groupList.appendChild(wrap);
+            return box;
         }
 
-        // ---------- background lookups (debounced, never block typing) ----------
+        function groupBoxes() {
+            return Array.prototype.slice.call(groupList.querySelectorAll('.group-box'));
+        }
+
+        // Every checked group is a load balancer the save writes to.
+        function checkedGroups() {
+            var out = [];
+            groupBoxes().forEach(function (b) {
+                if (!b.checked) return;
+                out.push({
+                    id: parseInt(b.value, 10),
+                    name: b.getAttribute('data-name') || b.value
+                });
+            });
+            return out;
+        }
+
+        // Check exactly this set: a group the list has not loaded yet (an
+        // address copy names its own group) gets a box of its own.
+        function checkOnlyGroups(pairs) {
+            var want = {};
+            (pairs || []).forEach(function (p) {
+                want[String(p.id)] = p.name || ('group ' + p.id);
+            });
+
+            Object.keys(want).forEach(function (id) {
+                var found = false;
+                groupBoxes().forEach(function (b) { if (b.value === id) found = true; });
+                if (!found) addGroupBox({ id: id, name: want[id] });
+            });
+
+            groupBoxes().forEach(function (b) {
+                b.checked = Object.prototype.hasOwnProperty.call(want, b.value);
+            });
+        }
+
+        function setCheckedGroups(ids) {
+            var want = {};
+            (ids || []).forEach(function (id) { want[String(id)] = true; });
+            groupBoxes().forEach(function (b) {
+                b.checked = Object.prototype.hasOwnProperty.call(want, b.value);
+            });
+        }
+
+        function paintGroup(extra) {
+            var cls = 'check-line', txt = extra || '';
+            if (!txt) {
+                if (groupsState === 'checking') txt = 'loading\u2026';
+                else if (groupsState === 'found') {
+                    var total = groupBoxes().length, picked = checkedGroups().length;
+                    txt = total + ' group(s)' + (picked ? ' \u00b7 ' + picked + ' selected' : '');
+                }
+            }
+            if (groupsState === 'error') cls += ' err';
+            else if (groupsState === 'found' && !extra) cls += ' ok';
+            groupLine.className = cls;
+            groupLine.textContent = txt || '\u00a0';
+        }
 
         function scheduleFqdn() {
             window.clearTimeout(fqdnTimer);
@@ -738,63 +740,47 @@ nb_chrome_topnav('vips');
 
         function checkFqdn() {
             var v = norm(fqdnInput.value);
-            if (!v || !trim(tokenInput.value)) {
-                fqdnState = 'idle'; fqdnCount = 0; lastFqdn = null;
+            if (!v) {
+                fqdnState = 'idle'; fqdnCount = 0; fqdnRecord = null; lastFqdn = null;
                 paintFqdn(); refreshUI();
                 return;
             }
             if (v === lastFqdn && fqdnState !== 'checking' && fqdnState !== 'error') return;
             lastFqdn = v;
             fqdnState = 'checking'; paintFqdn();
-            apiCall('GET', 'action=fqdn&fqdn=' + encodeURIComponent(v)).then(function (r) {
-                if (norm(fqdnInput.value) !== v) return; // stale response
+
+            apiCall('GET', 'action=dns&fqdn=' + encodeURIComponent(v)).then(function (r) {
+                if (norm(fqdnInput.value) !== v) return;
                 if (r.status === 200) {
                     fqdnState = 'found'; fqdnCount = 1;
-                    // The record's vip_address link names the VIP: hand the
-                    // bare address to the existing address path (role/status
-                    // gate + fillFromStored) when the address field is empty
-                    // or already that address. A focused field holding a
-                    // different address is the operator typing - never
-                    // clobbered, and the name still reads found. No loop:
-                    // checkAddress backfills this name field only while it
-                    // is empty, and it is not.
+                    fqdnRecord = (r.body && r.body.dns_id) || null;
+
                     var linked = trim((r.body && r.body.address) || '');
-                    if (linked && isIp(linked)) {
-                        var current = trim(addrInput.value);
-                        if (current === '' || current === linked) {
-                            addrInput.value = linked;
-                            lastAddr = null; // checkAddress must not no-op
-                            paintFqdn(); refreshUI();
-                            checkAddress();
-                            return;
-                        }
+                    if (linked && isIp(linked) && (trim(addrInput.value) === '' || trim(addrInput.value) === linked)) {
+                        addrInput.value = linked;
+                        lastAddr = null;
+                        paintFqdn(); refreshUI();
+                        checkAddress();
+                        return;
                     }
                 }
-                else if (r.status === 404) { fqdnState = 'missing'; fqdnCount = 0; }
-                else if (r.status === 409) { fqdnState = 'ambiguous'; fqdnCount = (r.body && r.body.count) || '>1'; }
-                else { fqdnState = 'error'; fqdnCount = 0; }
+                else if (r.status === 404) { fqdnState = 'missing'; fqdnCount = 0; fqdnRecord = null; }
+                else if (r.status === 409) { fqdnState = 'ambiguous'; fqdnCount = (r.body && r.body.count) || '>1'; fqdnRecord = null; }
+                else { fqdnState = 'error'; fqdnCount = 0; fqdnRecord = null; }
                 paintFqdn(); refreshUI();
             }).catch(function () {
                 if (norm(fqdnInput.value) !== v) return;
-                fqdnState = 'error'; fqdnCount = 0;
+                fqdnState = 'error'; fqdnCount = 0; fqdnRecord = null;
                 paintFqdn(); refreshUI();
             });
         }
 
-        // Role/status contract of a 200 from GET action=address: role and
-        // status arrive as {value, label} objects (null when unset). The
-        // VIP address checkbox checks only when role.value is vip AND
-        // status.value is active (case-insensitive); an existing IP with
-        // the wrong role or status is reported with its actual values,
-        // never as a lookup failure.
         function fieldValue(obj) {
             if (!obj || typeof obj !== 'object') return '';
             var v = obj.value;
             return (v === undefined || v === null) ? '' : String(v).trim();
         }
 
-        // The label an actual value gets on the address line: the API's
-        // label when present, else the raw value, else "missing".
         function fieldShown(obj) {
             if (!obj || typeof obj !== 'object') return 'missing';
             var l = obj.label, v = obj.value;
@@ -804,86 +790,212 @@ nb_chrome_topnav('vips');
             return l || v;
         }
 
-        function isField(obj, want) {
-            return fieldValue(obj).toLowerCase() === want;
+        // Listeners bound to a found VIP address, in the same row shape
+        // action=load returns. The FHRP group the IP is assigned to is
+        // adopted too — a DNS/name mismatch never hides these rows.
+        function fillFromAddress(body) {
+            redirectKnown = (body.redirects || []).length > 0;
+            var rows = (body.listeners || []).filter(function (l) { return !l.redirect; });
+            if (!rows.length) return;
+            listenersBox.textContent = '';
+            rows.forEach(function (l) {
+                addListenerRow({
+                    service_id: l.service_id,
+                    port: l.port,
+                    listener_protocol: l.listener_protocol,
+                    target_protocol: l.target_protocol,
+                    node_port: l.node_port,
+                    persistence: l.persistence,
+                    lb_method: l.lb_method,
+                    members: (l.members || []).map(function (m) {
+                        return { address: addrBare(m.address) || trim(m.address) };
+                    })
+                });
+            });
+        }
+
+        // One address on several load balancers: the copies normally share the
+        // listener set, so the tree is drawn once. A port/node-port mismatch is
+        // noted, never used to hide the first copy.
+        function copiesDiffer(copies) {
+            if (!copies || copies.length < 2) return false;
+
+            function sig(copy) {
+                return (copy.listeners || []).map(function (l) {
+                    return String(l.port) + '/' +
+                        String(l.node_port === null || l.node_port === undefined ? '' : l.node_port);
+                }).sort().join(',');
+            }
+
+            var first = sig(copies[0]);
+            for (var i = 1; i < copies.length; i++) {
+                if (sig(copies[i]) !== first) return true;
+            }
+
+            return false;
+        }
+
+        // An address is looked up unscoped so every load balancer that holds it
+        // comes back as a copy; a 409 (a mixed assigned/unassigned match) is
+        // narrowed by the one group the operator checked.
+        function fetchAddress(v, fhrpId) {
+            var qs = 'action=address&address=' + encodeURIComponent(v);
+            if (fhrpId) qs += '&fhrp_group=' + encodeURIComponent(fhrpId);
+            return apiCall('GET', qs);
         }
 
         function checkAddress() {
-            var v = trim(addrInput.value);
+            var v = addrBare(addrInput.value);
             if (!v || !isIp(v)) {
-                addrState = 'idle'; addrHasBuild = false; lastAddr = null; addrDetail = '';
-                paintAddr(); refreshUI();
-                return;
-            }
-            if (!trim(tokenInput.value)) {
-                addrState = 'error'; addrErr = 'NetBox token required'; addrDetail = '';
+                addrState = 'idle'; lastAddr = null; addrDetail = ''; addrGroup = null; addrErr = ''; addrRoleUnset = false;
+                addrCount = 0; filledAddr = null;
+                addrCopies = null; addrCopiesDiffer = false;
+                // Other prefix lengths than /32 are a hard error, not idle.
+                if (v === '' && trim(addrInput.value).indexOf('/') !== -1) {
+                    addrState = 'mismatch';
+                    addrDetail = 'address must be bare or with /32';
+                }
                 paintAddr(); refreshUI();
                 return;
             }
             if (v === lastAddr && addrState !== 'checking' && addrState !== 'error') return;
             lastAddr = v;
-            addrState = 'checking'; paintAddr();
-            apiCall('GET', 'action=address&address=' + encodeURIComponent(v)).then(function (r) {
-                if (trim(addrInput.value) !== v) return;
+            addrState = 'checking'; redirectKnown = false; paintAddr();
+
+            fetchAddress(v).then(function (r) {
+                if (r.status !== 409) return r;
+                var only = checkedGroups();
+                return only.length === 1 ? fetchAddress(v, only[0].id) : r;
+            }).then(function (r) {
+                if (addrBare(addrInput.value) !== v) return;
+                addrCopies = null; addrCopiesDiffer = false;
                 if (r.status === 200) {
-                    // A 200 alone is no longer enough: the address qualifies
-                    // only with role vip AND status active (case-insensitive
-                    // on the value). An existing IP that fails either stays
-                    // unchecked and the line shows the actual values (e.g.
-                    // "found, role VIP, status Reserved"), never a failure.
                     addrErr = ''; addrDetail = '';
-                    if (isField(r.body && r.body.role, 'vip') &&
-                        isField(r.body && r.body.status, 'active')) {
+
+                    // The same address exists on several load balancers: draw
+                    // every one of them; only the listener tree is shared.
+                    var copies = (r.body && r.body.copies && r.body.copies.length)
+                        ? r.body.copies
+                        : null;
+
+                    if (copies) {
+                        var firstCopy = copies[0] || {};
+
+                        addrCopies = copies;
+                        addrCopiesDiffer = copiesDiffer(copies);
+                        addrGroup = null;
                         addrState = 'found';
-                        addrHasBuild = !!(r.body && r.body.vip_build);
-                        if (r.body && r.body.vip_fqdn && !norm(fqdnInput.value)) {
-                            fqdnInput.value = r.body.vip_fqdn;
-                            fqdnState = 'found';
-                            paintFqdn();
+                        addrRoleUnset = false;
+                        redirectKnown = (firstCopy.redirects || []).length > 0;
+                        addrCount = (firstCopy.listeners || []).filter(function (l) { return !l.redirect; }).length;
+
+                        if (!norm(fqdnInput.value) && trim(firstCopy.dns_name)) {
+                            fqdnInput.value = trim(firstCopy.dns_name);
+                            lastFqdn = null;
+                            checkFqdn();
                         }
-                        if (r.body && r.body.vip_build) {
-                            var parsed = parseStored(r.body.vip_build);
-                            if (parsed) {
-                                fillFromStored(parsed);
-                                rawUnparsed = null;
-                                setMsg('Loaded ' + (r.body.vip_fqdn || v), 'ok');
+
+                        // Check exactly the groups the address came back on;
+                        // the operator can check or uncheck more before save.
+                        // After a save the operator's own set is kept.
+                        if (!keepGroupChecks) {
+                            checkOnlyGroups(copies.map(function (c) {
+                                return { id: c.group_id, name: c.group_name || ('group ' + c.group_id) };
+                            }));
+                        }
+                        paintGroup();
+
+                        // The form shows the first copy's listeners; the save
+                        // still writes one body per checked group.
+                        if (filledAddr !== v) {
+                            fillFromAddress(firstCopy);
+                            filledAddr = v;
+                        }
+
+                        paintAddr();
+                        try { refreshUI(); } catch (e) { setMsg(String(e && e.message || e), 'danger'); }
+                        return;
+                    }
+
+                    addrGroup = (r.body && r.body.group) || null;
+                    // Every successful check restores the redirect existence,
+                    // outside the row-fill guard, or a re-check after Save
+                    // drops the :80 branch.
+                    redirectKnown = (r.body && r.body.redirects || []).length > 0;
+
+                    var role = fieldValue(r.body && r.body.role);
+                    addrRoleUnset = (role === '');
+
+                    // The IP's own DNS name fills the CN field only when the
+                    // operator left it blank; a mismatch never hides the
+                    // listener rows below.
+                    if (!norm(fqdnInput.value) && trim(r.body && r.body.dns_name)) {
+                        fqdnInput.value = trim(r.body.dns_name);
+                        lastFqdn = null;
+                        checkFqdn();
+                    }
+
+                    if (role !== '' && role.toLowerCase() !== 'vip') {
+                        addrState = 'mismatch';
+                        addrDetail = 'found, role ' + fieldShown(r.body && r.body.role) +
+                            ', status ' + fieldShown(r.body && r.body.status) + ' \u2014 needs role VIP';
+                        addrCount = 0; filledAddr = null;
+                    } else {
+                        // The address knows its load balancer; adopt it when
+                        // the operator has checked none yet.
+                        if (addrGroup && addrGroup.id && !checkedGroups().length) {
+                            checkOnlyGroups([{
+                                id: addrGroup.id,
+                                name: addrGroup.name || ('group ' + addrGroup.id)
+                            }]);
+                            paintGroup();
+                        }
+
+                        var sel = checkedGroups();
+                        var onGroup = false;
+                        sel.forEach(function (g) { if (addrGroup && g.id === addrGroup.id) onGroup = true; });
+
+                        if (addrGroup && addrGroup.id && !onGroup) {
+                            addrState = 'mismatch';
+                            addrDetail = 'assigned to ' + (addrGroup.name || ('group ' + addrGroup.id)) +
+                                ' \u2014 check that load balancer';
+                            addrCount = 0; filledAddr = null;
+                        } else {
+                            var body = r.body || {};
+                            addrState = 'found';
+                            addrCount = (body.listeners || []).filter(function (l) { return !l.redirect; }).length;
+                            // Rows already filled for this address are kept:
+                            // a second lookup on the same address must not
+                            // wipe unsaved edits.
+                            if (filledAddr !== v) {
+                                fillFromAddress(body);
+                                filledAddr = v;
                             }
                         }
-                    } else {
-                        // Exists, but not a usable VIP. No form fill, no
-                        // stored-build load: the box stays unchecked and
-                        // the line carries the actual role/status values.
-                        addrState = 'mismatch';
-                        addrHasBuild = false;
-                        addrDetail = 'found, role ' + fieldShown(r.body && r.body.role) +
-                            ', status ' + fieldShown(r.body && r.body.status);
                     }
                 }
-                else if (r.status === 404) { addrState = 'missing'; addrHasBuild = false; }
-                else if (r.status === 409) { addrState = 'ambiguous'; addrHasBuild = false; }
-                else { addrState = 'error'; addrErr = errText(r) || ('HTTP ' + r.status); addrHasBuild = false; }
+                else if (r.status === 404) { addrState = 'missing'; addrCount = 0; }
+                else if (r.status === 409) {
+                    addrState = 'ambiguous';
+                    addrCount = parseInt((r.body && r.body.count) || 0, 10) || 0;
+                }
+                else { addrState = 'error'; addrErr = errText(r) || ('HTTP ' + r.status); }
                 paintAddr();
-                try { refreshUI(); } catch (e) { setMsg(String(e && e.message || e), 'err'); }
+                try { refreshUI(); } catch (e) { setMsg(String(e && e.message || e), 'danger'); }
             }).catch(function (e) {
                 if (trim(addrInput.value) !== v) return;
-                addrState = 'error'; addrErr = (e && e.message) ? e.message : 'lookup failed'; addrHasBuild = false; addrDetail = '';
+                addrState = 'error'; addrErr = (e && e.message) ? e.message : 'lookup failed';
                 paintAddr(); refreshUI();
             });
         }
 
-        // Member rows: the checkbox is the whole indicator - checked only
-        // when the address lookup answers 200 (exists in NetBox); anything
-        // else (404, 409, 401, network error, blank) leaves it unchecked.
-        // Existence only: members never require role VIP / status Active -
-        // that gate applies to the VIP address alone.
-        // No state line under the row; the checkbox is the signal and the
-        // form error list carries the message.
+        // A pool member is any NetBox IP address; no role gate.
         function checkMemberAddress(row, ok) {
             var a = row.querySelector('.m-addr');
             var v = trim(a ? a.value : '');
             if (!v) { ok.checked = false; refreshUI(); return; }
             apiCall('GET', 'action=address&address=' + encodeURIComponent(v)).then(function (r) {
-                if (trim(a.value) !== v) return; // stale response
+                if (trim(a.value) !== v) return;
                 ok.checked = (r.status === 200);
                 refreshUI();
             }).catch(function () {
@@ -893,8 +1005,6 @@ nb_chrome_topnav('vips');
             });
         }
 
-        // Token change: previous member results were unverified - re-run
-        // them (debounced; saveToken fires on every keystroke).
         var memberRecheckTimer = null;
         function recheckMembers() {
             window.clearTimeout(memberRecheckTimer);
@@ -911,8 +1021,11 @@ nb_chrome_topnav('vips');
             fqdnOk.checked = (fqdnState === 'found');
             var cls = 'check-line', txt = '';
             if (fqdnState === 'checking') { cls += ' miss'; txt = 'checking\u2026'; }
-            else if (fqdnState === 'found') { cls += ' ok'; txt = 'found'; }
-            else if (fqdnState === 'missing') { cls += ' miss'; txt = 'not found'; }
+            else if (fqdnState === 'found') {
+                cls += ' ok';
+                txt = fqdnRecord ? ('found \u00b7 certificate record ' + fqdnRecord) : 'found';
+            }
+            else if (fqdnState === 'missing') { cls += ' miss'; txt = 'not found \u2014 an https listener needs this record'; }
             else if (fqdnState === 'ambiguous') { cls += ' amb'; txt = 'ambiguous (' + fqdnCount + ' records)'; }
             else if (fqdnState === 'error') { cls += ' err'; txt = 'lookup failed'; }
             fqdnLine.className = cls;
@@ -925,23 +1038,25 @@ nb_chrome_topnav('vips');
             if (addrState === 'checking') { cls += ' miss'; txt = 'checking\u2026'; }
             else if (addrState === 'found') {
                 cls += ' ok';
-                txt = addrHasBuild ? 'found \u00b7 stored build present \u2014 Load restores it' : 'found';
+                var bits = [];
+                if (addrCopies && addrCopies.length) bits.push(addrCopies.length + ' load balancers');
+                if (addrRoleUnset) bits.push('role will be set to VIP on save');
+                if (addrCount) bits.push(addrCount + ' listener(s) on this address');
+                txt = bits.length ? 'found \u00b7 ' + bits.join(' \u00b7 ') : 'found';
             }
-            else if (addrState === 'mismatch') {
-                // IP exists in NetBox but role/status do not qualify
-                // (needs role vip + status active): the line carries the
-                // actual values, never a lookup-failure label.
-                cls += ' amb';
-                txt = addrDetail || 'found, role/status not VIP + Active';
-            }
+            else if (addrState === 'mismatch') { cls += ' amb'; txt = addrDetail || 'found, but not a usable VIP'; }
             else if (addrState === 'missing') { cls += ' miss'; txt = 'not found'; }
-            else if (addrState === 'ambiguous') { cls += ' amb'; txt = 'ambiguous'; }
+            else if (addrState === 'ambiguous') {
+                cls += ' amb';
+                // A mixed match (e.g. one assigned, one unassigned) cannot be
+                // drawn as copies: scoping to a single group settles it.
+                txt = 'ambiguous' + (addrCount > 1 ? ' (' + addrCount + ' IPs)' : '') +
+                    ' \u2014 check one load balancer to narrow it';
+            }
             else if (addrState === 'error') { cls += ' err'; txt = addrErr || 'lookup failed'; }
             addrLine.className = cls;
             addrLine.textContent = txt || '\u00a0';
         }
-
-        // ---------- form model ----------
 
         function isPort(s) {
             return /^\d+$/.test(s) && +s >= 1 && +s <= 65535;
@@ -954,150 +1069,127 @@ nb_chrome_topnav('vips');
             return false;
         }
 
-        // Read the listener rows into a plain model. Completely blank member
-        // rows are ignored (an empty members list is valid); a half-filled
-        // row is an error.
         function currentShape() {
             var errs = [];
             var rows = [];
-            var boxes = listenersBox.querySelectorAll('.listener-box');
-            Array.prototype.forEach.call(boxes, function (box, i) {
+
+            Array.prototype.forEach.call(listenersBox.querySelectorAll('.listener-box'), function (box, i) {
                 var n = i + 1;
                 var port = trim(box.querySelector('.l-port').value);
-                var mon = box.querySelector('.l-mon').value;
+                var lproto = box.querySelector('.l-lproto').value;
+                var tproto = box.querySelector('.l-tproto').value;
+                var nodePort = trim(box.querySelector('.l-node').value);
                 var pers = box.querySelector('.l-pers').value;
-                var http = box.querySelector('.l-http').checked;
-                var ssl = box.querySelector('.l-ssl').checked;
+                var lb = box.querySelector('.l-lb').value;
+                var serviceId = box.getAttribute('data-service-id');
                 var members = [];
+
                 Array.prototype.forEach.call(box.querySelectorAll('.m-row'), function (row, j) {
                     var a = trim(row.querySelector('.m-addr').value);
-                    var p = trim(row.querySelector('.m-port').value);
-                    if (!a && !p) return; // blank row: not a member yet
+                    if (!a) return;
                     if (!isIp(a)) errs.push('listener ' + n + ': member ' + (j + 1) + ' address must be an IP address');
-                    if (!isPort(p)) errs.push('listener ' + n + ': member ' + (j + 1) + ' port must be an integer 1-65535');
-                    // NetBox existence: the row's lookup checkbox (checked
-                    // only by a 200 from action=address) gates a non-blank
-                    // member address.
                     var okBox = row.querySelector('.lookup-check');
                     if (!okBox || !okBox.checked) errs.push('listener ' + n + ': member ' + (j + 1) + ' address is not in NetBox');
-                    members.push({ address: a, port: p });
+                    members.push({ address: a });
                 });
+
                 if (!isPort(port)) errs.push('listener ' + n + ': port must be an integer 1-65535');
-                var ports = {};
-                members.forEach(function (m) { ports[m.port] = true; });
-                var mixed = members.length > 1 && Object.keys(ports).length > 1;
-                if (mixed) errs.push('listener ' + n + ': mixed member ports \u2014 move them to another listener');
-                rows.push({ port: port, mon: mon, pers: pers, http: http, ssl: ssl, members: members, mixed: mixed });
+                if (!nodePort && members.length) errs.push('listener ' + n + ': node port is required when the listener has pool members');
+                else if (nodePort && !isPort(nodePort)) errs.push('listener ' + n + ': node port must be an integer 1-65535');
+                if (lproto === 'https' && fqdnState !== 'found') {
+                    errs.push('listener ' + n + ': an https listener needs the VIP DNS record (listener certificate)');
+                }
+
+                rows.push({
+                    service_id: serviceId ? parseInt(serviceId, 10) : null,
+                    port: port,
+                    listener_protocol: lproto,
+                    target_protocol: tproto,
+                    node_port: nodePort ? parseInt(nodePort, 10) : null,
+                    persistence: pers,
+                    lb_method: lb,
+                    members: members
+                });
             });
-            return { errs: errs, fqdn: norm(fqdnInput.value), addr: trim(addrInput.value), listeners: rows };
+
+            return { errs: errs, rows: rows };
         }
 
-        function memberSig(members) {
-            return members.map(function (m) { return m.address + ':' + m.port; }).sort().join('|');
+        // The copy this group's address came back as, if the lookup returned
+        // copies at all.
+        function copyFor(groupId) {
+            if (!addrCopies) return null;
+            for (var i = 0; i < addrCopies.length; i++) {
+                if (String(addrCopies[i].group_id) === String(groupId)) return addrCopies[i];
+            }
+            return null;
         }
 
-        // Build the stored object {"build":{...}}. Returns {errs, build}.
+        // The form rows were filled from the first copy, so a row's service id
+        // belongs to that copy's group. Each group's body takes its own service
+        // id for the same port, or none (create) when that group has no such
+        // listener yet - a body never names another group's service.
+        function serviceIdOn(groupId, port) {
+            var copy = copyFor(groupId);
+            if (!copy) return null;
+            var id = null;
+            (copy.listeners || []).forEach(function (l) {
+                if (l.redirect) return;
+                if (String(l.port) === String(port) && l.service_id) id = l.service_id;
+            });
+            return id;
+        }
+
         function buildObject() {
             var shape = currentShape();
             var errs = shape.errs.slice();
-            var fqdn = shape.fqdn, addr = shape.addr;
+            var groups = checkedGroups();
+            var addr = addrBare(addrInput.value);
+            var dns = norm(fqdnInput.value);
 
-            // The SSL Common Name is optional: the virtual and pool object
-            // names fall back to the VIP address when it is empty. It is
-            // required only when a listener terminates TLS - Client SSL on
-            // a non-80 port (a port-80 SSL Redirect needs no name); Client
-            // SSL checked with an empty name is an error and blocks submit.
-            var anySsl = shape.listeners.some(function (l) { return l.ssl && !isPort80(l.port); });
-            var nameBase = fqdn || addr;
+            if (!groups.length) errs.push('pick a load balancer');
+            if (!addr) errs.push(trim(addrInput.value).indexOf('/') !== -1
+                ? 'VIP address must be bare or with /32'
+                : 'VIP address is required');
+            else if (!isIp(addr)) errs.push('VIP address must be an IP address');
+            else if (addrState !== 'found') errs.push('VIP address is not a usable VIP in NetBox');
 
-            if (!fqdn && anySsl) errs.push('SSL Common Name is required');
-            if (!addr) errs.push('vip address is required');
-            else if (!isIp(addr)) errs.push('vip address must be an IP address');
+            if (!shape.rows.length) errs.push('at least one listener is required');
 
-            var limit = readLimit();
-            if (!limit.length) errs.push('limit needs at least one hostname');
+            if (errs.length) return { errs: errs, builds: [] };
 
-            // Pool plan: listeners with an identical member set share one
-            // pool; the first of them owns it. Pool name is
-            // <namebase>_<nodeport>_pool (the SSL Common Name, or the VIP
-            // address when it is empty) with nodeport = first member's port.
-            var ownerBySig = {}, nameTaken = {};
-            shape.listeners.forEach(function (l, i) {
-                if (l.mixed || !l.members.length) return;
-                var sig = memberSig(l.members);
-                if (sig in ownerBySig) return;
-                var name = nameBase + '_' + l.members[0].port + '_pool';
-                if (name in nameTaken) {
-                    errs.push('pool name collision: ' + name + ' (listeners ' + (nameTaken[name] + 1) + ' and ' + (i + 1) + ' \u2014 use different member ports)');
-                } else {
-                    nameTaken[name] = i;
-                }
-                ownerBySig[sig] = { index: i, name: name };
-            });
-
-            if (errs.length) return { errs: errs, build: null };
-
-            // ssl_key_cert only when a NON-redirect listener has client SSL
-            // (a port-80 redirect check alone must not add ssl_key_cert);
-            // anySsl is computed at the top, with the common-name rule.
-            var virtual = [];
-            shape.listeners.forEach(function (l, i) {
-                var v = {
-                    name: nameBase,
-                    address: addr,
-                    port: parseInt(l.port, 10),
-                    ip_protocol: 'tcp',
-                    source: '0.0.0.0/0',
-                    snat: 'automap',
-                    profiles: [VIP_PROFILES.tcp]
-                };
-                var redirect = l.ssl && isPort80(l.port);
-                if (l.http || redirect) v.profiles.push(VIP_PROFILES.http);
-                if (redirect) {
-                    // The redirect iRule fires on HTTP_REQUEST, so the
-                    // virtual must carry an HTTP profile or the F5 rejects it.
-                    v.irules = [VIP_PROFILES.https_redirect];
-                } else if (l.ssl) {
-                    v.profiles.push({ name: '/Common/' + nameBase + '_clientssl', context: 'client-side' });
-                }
-                // Cookie persistence is only offered on a listener whose
-                // HTTP box is checked; never emit it without that.
-                if (l.pers === 'cookie' && l.http) v.default_persistence_profile = VIP_PROFILES.persist_cookie;
-                if (l.pers === 'source') v.default_persistence_profile = VIP_PROFILES.persist_source;
-
-                if (l.members.length) {
-                    var own = ownerBySig[memberSig(l.members)];
-                    if (own.index === i) {
-                        // The owning listener stores the pool as an object.
-                        v.pool = {
-                            name: own.name,
-                            lb_method: 'least-connections-node',
-                            monitors: [monitorNameFor(l.mon)]
-                        };
-                        v.nodes = l.members.map(function (m) {
-                            return { address: m.address, port: parseInt(m.port, 10) };
-                        });
-                    } else {
-                        // A sibling sharing the pool stores its name as a
-                        // string and omits nodes.
-                        v.pool = own.name;
-                    }
-                } else {
-                    v.nodes = [];
-                }
-                virtual.push(v);
-            });
-
-            // Key order: limit, ssl_key_cert (only when a non-redirect
-            // listener has client SSL), virtual.
-            var build = { limit: limit };
-            if (anySsl) build.ssl_key_cert = [{ name: nameBase }];
-            build.virtual = virtual;
-
-            return { errs: [], build: { build: build } };
+            return {
+                errs: [],
+                // One body per checked group: the same listeners, but each
+                // body names its own group and that group's IP scopes the write.
+                builds: groups.map(function (group) {
+                    return {
+                        group: group,
+                        body: {
+                            vip: {
+                                fhrp_group: group.id,
+                                dns_name: dns,
+                                address: addr,
+                                listeners: shape.rows.map(function (row) {
+                                    var out = {
+                                        port: row.port,
+                                        listener_protocol: row.listener_protocol,
+                                        target_protocol: row.target_protocol,
+                                        node_port: row.node_port,
+                                        persistence: row.persistence,
+                                        lb_method: row.lb_method,
+                                        members: row.members
+                                    };
+                                    var sid = addrCopies ? serviceIdOn(group.id, row.port) : row.service_id;
+                                    if (sid) out.service_id = sid;
+                                    return out;
+                                })
+                            }
+                        }
+                    };
+                })
+            };
         }
-
-        // ---------- rendering ----------
 
         function setBadge(text, cls) {
             badge.textContent = text;
@@ -1106,23 +1198,14 @@ nb_chrome_topnav('vips');
 
         function setMsg(text, kind) {
             var t = String(text || '');
-            var k = kind || '';
-            // Unmatched hosts from a loaded limit are reported by
-            // writeLimit; carry them on the next status line so the
-            // operator actually sees them.
-            if (limitWarnPending) {
-                var w = limitWarnPending;
-                limitWarnPending = null;
-                t = t ? (t === w ? t : t + ' \u2014 ' + w) : w;
-                if (k !== 'danger') k = 'warn';
-            }
             actionMsg.textContent = t;
-            actionMsg.className = 'action-msg' + (k ? ' ' + k : '');
+            actionMsg.className = 'action-msg' + (kind ? ' ' + kind : '');
             actionMsg.hidden = !t;
         }
 
         function refreshUI() {
             var res = buildObject();
+
             if (res.errs.length) {
                 formMsg.textContent = '';
                 res.errs.slice(0, 6).forEach(function (e) {
@@ -1133,117 +1216,142 @@ nb_chrome_topnav('vips');
                 formMsg.textContent = '';
                 formMsg.hidden = true;
             }
+
             var ok = res.errs.length === 0;
-            // The stored string doubles as a paste-in import box: while the
-            // user is focused in it, refreshUI must not clobber the text.
-            if (document.activeElement !== storedLine) {
-                if (rawUnparsed) storedLine.value = rawUnparsed;
-                else if (ok) storedLine.value = JSON.stringify(res.build);
-                // form invalid and nothing raw: keep the previous display
-            }
-            // The common name is optional: an empty field needs no DNS hit
-            // before save; a non-empty field still must be a unique hit.
-            var fqdnOkToSave = !trim(fqdnInput.value) || fqdnState === 'found';
-            submitBtn.disabled = busyFlag || !ok ||
-                !readLimit().length ||
-                !trim(tokenInput.value) ||
-                !fqdnOkToSave || addrState !== 'found';
-            loadBtn.disabled = busyFlag;
-            drawDiagram();
+
+            submitBtn.disabled = busyFlag || !ok;
+                                    drawDiagram();
         }
 
-        // Live diagram: client -> VIP -> :port -> pool -> members. Built
-        // from the typed form (structural validity only); kept as-is while
-        // a row is structurally broken so the picture never flickers away.
+        // The pairs that share this address: the checked groups that are one of
+        // the copies, or the group that owns the single address body. With
+        // nothing verified the checked set stands as the pairs being written.
+        function headGroups(groups) {
+            if (addrCopies) {
+                var withCopy = [];
+                groups.forEach(function (g) { if (copyFor(g.id)) withCopy.push(g); });
+                return withCopy.length ? withCopy : groups;
+            }
+            if (addrGroup && addrGroup.id) {
+                var owns = [];
+                groups.forEach(function (g) { if (g.id === addrGroup.id) owns.push(g); });
+                return owns.length ? owns : groups;
+            }
+            return groups;
+        }
+
         function drawDiagram() {
             var shape = currentShape();
-            // The common name is optional: an empty field still draws, with
-            // the VIP address standing in for the object names.
-            var bad = shape.errs.length > 0 ||
-                !shape.addr || !isIp(shape.addr);
-            if (bad) {
+            var addr = addrBare(addrInput.value);
+            var dns = norm(fqdnInput.value);
+            var groups = checkedGroups();
+            var pairs = headGroups(groups);
+
+            if (!addr || !isIp(addr)) {
                 if (!diagram.childElementCount) {
                     diagram.textContent = '';
                     diagram.appendChild(el('div', 'dg-empty', 'fill the form \u2014 the diagram draws here'));
                 }
                 return;
             }
-            var fqdn = shape.fqdn, addr = shape.addr;
-
-            var ownerBySig = {};
-            shape.listeners.forEach(function (l, i) {
-                if (l.mixed || !l.members.length) return;
-                var sig = memberSig(l.members);
-                if (!(sig in ownerBySig)) {
-                    ownerBySig[sig] = { index: i, name: (fqdn || addr) + '_' + l.members[0].port + '_pool' };
-                }
-            });
 
             diagram.textContent = '';
             var root = el('div', 'dg');
-            var limits = readLimit();
-            var limitCol = el('div', 'dg-limits');
-            if (!limits.length) {
-                limitCol.appendChild(el('div', 'dg-node dg-client', '(no limit)'));
-            } else {
-                limits.forEach(function (host) {
-                    limitCol.appendChild(el('div', 'dg-node dg-client', host));
+            var head = el('div', 'dg-limits');
+
+            if (pairs.length >= 2) {
+                // More than one pair: draw the address once with the DNS name
+                // under it and one chip per load balancer, then the single
+                // listener tree below, so N pairs never read as N copies.
+                var pair = el('div', 'dg-node dg-lb dg-head');
+                pair.appendChild(el('div', 'dg-head-addr', addr));
+                if (dns) pair.appendChild(el('div', 'dg-addr', dns));
+                head.appendChild(pair);
+
+                var chips = el('div', 'dg-chips');
+                pairs.forEach(function (g) {
+                    chips.appendChild(el('span', 'chip', g.name));
                 });
+                head.appendChild(chips);
+
+                if (addrCopiesDiffer) head.appendChild(el('div', 'dg-line', 'listeners differ'));
+            } else {
+                // One pair keeps the single head line: group -> dns (address).
+                var only = pairs.length ? pairs[0] : (groups.length ? groups[0] : null);
+                var copy = only ? copyFor(only.id) : null;
+                var name = only ? only.name
+                    : (addrCopies && addrCopies[0]
+                        ? (addrCopies[0].group_name || ('group ' + addrCopies[0].group_id))
+                        : '(no load balancer)');
+                var headDns = copy ? (norm(copy.dns_name) || dns) : dns;
+                var labelText = name + (headDns ? ' -> ' + headDns : '') + ' (' + addr + ')';
+                var headNode = el('div', 'dg-node dg-lb' + (only ? '' : ' dg-none'), labelText);
+                if (addrState !== 'found') headNode.appendChild(el('span', 'chip', 'not verified'));
+                head.appendChild(headNode);
             }
-            root.appendChild(limitCol);
+            root.appendChild(head);
+
             var branch = el('div', 'dg-branch');
-            var vipNode = el('div', 'dg-node dg-vip');
-            // 'VIP <address> (<name>)' with a name filled; with the optional
-            // name empty the node is just 'VIP <address>'.
-            vipNode.appendChild(el('div', 'dg-strong',
-                'VIP ' + addr + (fqdn ? ' (' + fqdn + ')' : '')));
-            branch.appendChild(vipNode);
             var lists = el('div', 'dg-lists');
 
-            if (!shape.listeners.length) {
+            // A tcp/80 http pool with no members is the save-side redirect, drawn as a branch.
+            function isRedirectRow(row) {
+                return row.port === '80' && row.listener_protocol === 'http' && !row.members.length;
+            }
+            var listeners = shape.rows.filter(function (row) { return !isRedirectRow(row); });
+            listeners.sort(function (a, b) {
+                return (isPort(a.port) ? +a.port : Infinity) - (isPort(b.port) ? +b.port : Infinity);
+            });
+
+            if (!listeners.length) {
                 lists.appendChild(el('div', 'dg-node dg-none', '(no listeners)'));
             }
 
-            shape.listeners.forEach(function (l, i) {
+            listeners.forEach(function (row) {
                 var lw = el('div', 'dg-l');
-                var port = el('div', 'dg-node dg-port');
-                port.appendChild(el('span', 'dg-strong', ':' + (isPort(l.port) ? l.port : '?')));
-                if (l.http) port.appendChild(el('span', 'chip chip-up', 'http'));
-                if (l.ssl) port.appendChild(el('span', 'chip chip-up', isPort80(l.port) ? 'redirect' : 'ssl'));
-                lw.appendChild(port);
+                var node = el('div', 'dg-node dg-c-row');
+                node.appendChild(el('span', 'dg-strong', 'Listener ' +
+                    row.listener_protocol.toUpperCase() + '/' +
+                    (isPort(row.port) ? row.port : '?')));
+                if (row.listener_protocol === 'https') node.appendChild(el('span', 'chip chip-shared', 'cert'));
+                lw.appendChild(node);
 
-                if (l.members.length && !l.mixed) {
-                    var own = ownerBySig[memberSig(l.members)];
-                    var pw = el('div', 'dg-poolw');
-                    var pool = el('div', 'dg-node dg-pool');
-                    pool.appendChild(el('span', 'dg-strong', 'pool ' + own.name));
-                    if (own.index !== i) pool.appendChild(el('span', 'chip chip-shared', 'shared'));
-                    pool.appendChild(el('span', 'chip', 'monitor ' + l.mon));
-                    pw.appendChild(pool);
+                var lineParts = [];
+                if (row.target_protocol === 'https') lineParts.push('TLS');
+                if (row.persistence) lineParts.push(row.persistence);
+                if (row.lb_method) lineParts.push(row.lb_method);
+                lw.appendChild(el('div', 'dg-line', lineParts.join(' \u00b7 ')));
+
+                if (row.members.length) {
                     var mems = el('div', 'dg-mems');
-                    l.members.forEach(function (m) {
-                        mems.appendChild(el('div', 'dg-node dg-member', m.address + ':' + m.port));
+                    row.members.forEach(function (m) {
+                        mems.appendChild(el('div', 'dg-mem', m.address + ':' +
+                            (row.node_port ? row.node_port : '\u2014')));
                     });
-                    pw.appendChild(mems);
-                    lw.appendChild(pw);
+                    mems.appendChild(el('div', 'dg-line', row.members.length + ' member' +
+                        (row.members.length === 1 ? '' : 's')));
+                    lw.appendChild(mems);
                 } else {
-                    var mems2 = el('div', 'dg-mems');
-                    mems2.appendChild(el('div', 'dg-node dg-none', '(no members)'));
-                    lw.appendChild(mems2);
+                    lw.appendChild(el('div', 'dg-line', '(no members)'));
                 }
+
                 lists.appendChild(lw);
             });
+
+            if (redirectKnown || shape.rows.some(isRedirectRow)) {
+                var rw = el('div', 'dg-redirw');
+                rw.appendChild(el('div', 'dg-node dg-redir', 'Redirect 80 to 443'));
+                lists.appendChild(rw);
+            }
 
             branch.appendChild(lists);
             root.appendChild(branch);
             diagram.appendChild(root);
         }
 
-        // ---------- listener / member rows ----------
-
         function addMemberRow(list, m) {
             var row = el('div', 'm-row');
-            var ok = el('input', 'lookup-check');   // NetBox existence indicator
+            var ok = el('input', 'lookup-check');
             ok.type = 'checkbox';
             ok.disabled = true;
             var a = el('input', 'form-control m-addr');
@@ -1252,33 +1360,27 @@ nb_chrome_topnav('vips');
             a.autocomplete = 'off';
             a.spellcheck = false;
             a.value = (m && m.address) ? String(m.address) : '';
-            var p = el('input', 'form-control m-port');
-            p.type = 'number';
-            p.placeholder = 'port';
-            p.min = '1'; p.max = '65535';
-            p.value = (m && m.port !== undefined && m.port !== null && m.port !== '') ? String(m.port) : '';
             var del = el('button', 'btn m-del', '\u00d7');
             del.type = 'button';
             del.title = 'remove member';
-            row.appendChild(ok); row.appendChild(a); row.appendChild(p); row.appendChild(del);
+            row.appendChild(ok); row.appendChild(a); row.appendChild(del);
             list.appendChild(row);
-            // Debounced existence lookup on input: the checkbox is the only
-            // indicator (no state line under the row).
+
             var mTimer = null;
             a.addEventListener('input', function () {
                 window.clearTimeout(mTimer);
                 mTimer = window.setTimeout(function () { checkMemberAddress(row, ok); }, 400);
             });
-            // A row filled from a stored build (load/import) re-checks so a
-            // stored build re-verifies its member addresses.
             if (trim(a.value)) checkMemberAddress(row, ok);
         }
 
         function addListenerRow(data) {
             data = data || {};
             var box = el('div', 'listener-box');
+            if (data.service_id) box.setAttribute('data-service-id', String(data.service_id));
 
             var r1 = el('div', 'l-row');
+
             var portField = el('div', 'l-field l-w-port');
             portField.appendChild(el('span', 'l-lab', 'port'));
             var port = el('input', 'form-control l-port');
@@ -1288,70 +1390,88 @@ nb_chrome_topnav('vips');
             portField.appendChild(port);
             r1.appendChild(portField);
 
-            var monField = el('div', 'l-field l-w-mon');
-            monField.appendChild(el('span', 'l-lab', 'monitor'));
-            var mon = el('select', 'form-control l-mon');
-            ['tcp', 'ping'].forEach(function (v) {
-                var o = el('option', '', v); o.value = v; mon.appendChild(o);
+            var lprotoField = el('div', 'l-field l-w-proto');
+            lprotoField.appendChild(el('span', 'l-lab', 'listener'));
+            var lproto = el('select', 'form-control l-lproto');
+            LISTENER_PROTOCOLS.forEach(function (v) {
+                var o = el('option', '', v); o.value = v; lproto.appendChild(o);
             });
-            mon.value = data.mon || 'tcp';
-            monField.appendChild(mon);
-            r1.appendChild(monField);
+            lproto.value = data.listener_protocol || 'https';
+            lprotoField.appendChild(lproto);
+            r1.appendChild(lprotoField);
+
+            var tprotoField = el('div', 'l-field l-w-proto');
+            tprotoField.appendChild(el('span', 'l-lab', 'target'));
+            var tproto = el('select', 'form-control l-tproto');
+            TARGET_PROTOCOLS.forEach(function (v) {
+                var o = el('option', '', v); o.value = v; tproto.appendChild(o);
+            });
+            tproto.value = data.target_protocol || 'http';
+            tprotoField.appendChild(tproto);
+            r1.appendChild(tprotoField);
+
+            var nodeField = el('div', 'l-field l-w-node');
+            nodeField.appendChild(el('span', 'l-lab', 'node port'));
+            var node = el('input', 'form-control l-node');
+            node.type = 'number'; node.min = '1'; node.max = '65535';
+            node.placeholder = '8080';
+            node.value = (data.node_port !== undefined && data.node_port !== null) ? String(data.node_port) : '';
+            nodeField.appendChild(node);
+            r1.appendChild(nodeField);
+            box.appendChild(r1);
+
+            var r2 = el('div', 'l-row');
 
             var persField = el('div', 'l-field l-w-pers');
             persField.appendChild(el('span', 'l-lab', 'persistence'));
             var pers = el('select', 'form-control l-pers');
-            [['none', 'none'], ['cookie', 'cookie'], ['source', 'source']].forEach(function (pair) {
+            PERSISTENCE.forEach(function (pair) {
                 var o = el('option', '', pair[1]); o.value = pair[0]; pers.appendChild(o);
             });
-            pers.value = data.pers || 'none';
+            pers.value = data.persistence;
+            if (!pers.value) pers.value = 'source-ip';
             persField.appendChild(pers);
-            r1.appendChild(persField);
-            box.appendChild(r1);
+            r2.appendChild(persField);
 
-            var r2 = el('div', 'l-row');
-            var httpLab = el('label', 'l-check');
-            var http = el('input', 'l-http'); http.type = 'checkbox';
-            http.checked = !!data.http;
-            httpLab.appendChild(http); httpLab.appendChild(el('span', '', 'HTTP'));
-            // Cookie persistence rides on this listener's HTTP box: the
-            // cookie option is only offered while HTTP is checked, and a
-            // cookie value with HTTP unchecked drops to none. The options
-            // rebuild when the box changes and when a stored build fills
-            // the row (fillFromStored constructs every row through here).
-            var fillPers = function () {
-                var prev = pers.value;
-                pers.textContent = '';
-                [['none', 'none'], ['source', 'source']].forEach(function (pair) {
-                    var o = el('option', '', pair[1]); o.value = pair[0]; pers.appendChild(o);
-                });
-                if (http.checked) {
-                    var c = el('option', '', 'cookie'); c.value = 'cookie';
-                    pers.insertBefore(c, pers.options[1]);
+            var lbField = el('div', 'l-field l-w-lb');
+            lbField.appendChild(el('span', 'l-lab', 'load balancing'));
+            var lb = el('select', 'form-control l-lb');
+            LB_METHODS.forEach(function (pair) {
+                var o = el('option', '', pair[1]); o.value = pair[0]; lb.appendChild(o);
+            });
+            lb.value = data.lb_method || 'round-robin';
+            lbField.appendChild(lb);
+            r2.appendChild(lbField);
+
+            var cert = el('span', 'l-cert', '');
+            var paintCert = function () {
+                if (lproto.value !== 'https') {
+                    cert.textContent = '';
+                    cert.className = 'l-cert';
+                } else if (fqdnRecord) {
+                    cert.textContent = 'cert ' + (norm(fqdnInput.value) || 'record') + ' #' + fqdnRecord;
+                    cert.className = 'l-cert ok';
+                } else if (norm(fqdnInput.value)) {
+                    cert.textContent = 'cert needs a DNS record';
+                    cert.className = 'l-cert bad';
+                } else {
+                    cert.textContent = 'cert from the VIP DNS record';
+                    cert.className = 'l-cert';
                 }
-                if (prev === 'cookie' && !http.checked) prev = 'none';
-                pers.value = prev || 'none';
             };
-            http.addEventListener('change', fillPers);
-            fillPers();
-            var sslLab = el('label', 'l-check');
-            var ssl = el('input', 'l-ssl'); ssl.type = 'checkbox';
-            ssl.checked = !!data.ssl;
-            var sslLabSpan = el('span', '', sslLabelFor(port.value));
-            sslLab.appendChild(ssl); sslLab.appendChild(sslLabSpan);
-            // The label follows the port: "Client SSL", but "SSL Redirect"
-            // while the port is 80 (also when a stored build fills it).
-            var syncSslLabel = function () { sslLabSpan.textContent = sslLabelFor(port.value); };
-            port.addEventListener('input', syncSslLabel);
-            port.addEventListener('change', syncSslLabel);
+            lproto.addEventListener('change', paintCert);
+            fqdnInput.addEventListener('input', paintCert);
+            paintCert();
+            r2.appendChild(cert);
+
             var del = el('button', 'btn l-del', 'remove');
             del.type = 'button';
-            r2.appendChild(httpLab); r2.appendChild(sslLab); r2.appendChild(del);
+            r2.appendChild(del);
             box.appendChild(r2);
 
             var mem = el('div', 'l-members');
             var mhead = el('div', 'l-members-head');
-            mhead.appendChild(el('span', 'l-lab', 'members'));
+            mhead.appendChild(el('span', 'l-lab', 'pool members'));
             var madd = el('button', 'btn m-add', '+ member');
             madd.type = 'button';
             mhead.appendChild(madd);
@@ -1363,6 +1483,7 @@ nb_chrome_topnav('vips');
             if (data.members) {
                 data.members.forEach(function (m) { addMemberRow(mlist, m); });
             }
+
             listenersBox.appendChild(box);
         }
 
@@ -1371,191 +1492,131 @@ nb_chrome_topnav('vips');
             addListenerRow({});
         }
 
-        // ---------- load ----------
+        function fillFromPayload(vip) {
+            vip = vip || {};
 
-        function parseStored(raw) {
-            var obj = null;
-            try { obj = JSON.parse(raw); } catch (e) { obj = null; }
-            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-            // accept the {"build":{...}} wrapper or a bare build object
-            var b = (obj.build && typeof obj.build === 'object' && !Array.isArray(obj.build)) ? obj.build : obj;
-            if (!Array.isArray(b.limit) || !Array.isArray(b.virtual)) return null;
-            return b;
-        }
-
-        function fillFromStored(b) {
-            writeLimit(b.limit);
+            if (vip.fhrp_group) checkOnlyGroups([{ id: vip.fhrp_group, name: '' }]);
+            fqdnInput.value = vip.dns_name || '';
+            addrInput.value = vip.address || '';
             listenersBox.textContent = '';
-            var vs = Array.isArray(b.virtual) ? b.virtual : [];
 
-            // pool-name -> owner nodes, so a pool-sibling listener (stored
-            // pool as a string) gets its shared member list back
-            var ownerNodes = {};
-            vs.forEach(function (v) {
-                if (v && typeof v.pool === 'object' && v.pool && v.pool.name) {
-                    ownerNodes[v.pool.name] = Array.isArray(v.nodes) ? v.nodes : [];
-                }
-            });
-
-            vs.forEach(function (v) {
-                v = v || {};
-                var profiles = Array.isArray(v.profiles) ? v.profiles : [];
-                var http = profiles.indexOf(VIP_PROFILES.http) !== -1;
-                var ssl = profiles.some(function (p) {
-                    var nm = (typeof p === 'string') ? p : ((p && p.name) || '');
-                    return /_clientssl$/.test(nm);
-                });
-                // A port-80 listener carrying the stock redirect iRule is
-                // the SSL Redirect box (checked); on any other port that
-                // iRule must not be read as client SSL.
-                var irules = Array.isArray(v.irules) ? v.irules : [];
-                if (isPort80(v.port) && irules.indexOf(VIP_PROFILES.https_redirect) !== -1) ssl = true;
-                var mon = 'tcp';
-                if (v.pool && typeof v.pool === 'object' &&
-                    Array.isArray(v.pool.monitors) && v.pool.monitors[0] === VIP_PROFILES.monitor_ping) {
-                    mon = 'ping';
-                }
-                var pers = 'none';
-                if (v.default_persistence_profile === VIP_PROFILES.persist_cookie) pers = 'cookie';
-                else if (v.default_persistence_profile === VIP_PROFILES.persist_source) pers = 'source';
-
-                var nodes;
-                if (v.pool && typeof v.pool === 'object') nodes = Array.isArray(v.nodes) ? v.nodes : [];
-                else if (typeof v.pool === 'string') nodes = ownerNodes[v.pool] || [];
-                else nodes = [];
-
+            (vip.listeners || []).forEach(function (l) {
                 addListenerRow({
-                    port: v.port,
-                    mon: mon,
-                    pers: pers,
-                    http: http,
-                    ssl: ssl,
-                    members: nodes.map(function (n) {
-                        return { address: n.address, port: n.port };
+                    service_id: l.service_id,
+                    port: l.port,
+                    listener_protocol: l.listener_protocol,
+                    target_protocol: l.target_protocol,
+                    node_port: l.node_port,
+                    persistence: l.persistence,
+                    lb_method: l.lb_method,
+                    members: (l.members || []).map(function (m) {
+                        return { address: typeof m === 'string' ? m : m.address };
                     })
                 });
             });
-            if (!vs.length) addListenerRow({});
+
+            if (!listenersBox.childElementCount) addListenerRow({});
         }
 
-        function doLoad() {
-            if (busyFlag) return;
-            var fqdn = norm(fqdnInput.value);
-            if (!fqdn) {
-                setMsg('type the SSL Common Name to load, then press Load', 'warn');
-                return;
-            }
-            busy(true, 'Loading');
-            apiCall('GET', 'action=load&fqdn=' + encodeURIComponent(fqdn)).then(function (r) {
-                busy(false);
-                if (r.status !== 200) {
-                    setMsg('load: HTTP ' + r.status + (r.body && r.body.error ? ' \u2014 ' + r.body.error : ''), 'danger');
-                    return;
+        // Validate every group before writing any of them, then write them one
+        // at a time so a rejected group never leaves a half-saved VIP.
+        function saveEach(builds, i, saved) {
+            if (i >= builds.length) return Promise.resolve(saved);
+
+            var b = builds[i];
+
+            return apiCall('POST', 'action=save', b.body).then(function (s) {
+                if (s.status !== 200) {
+                    var done = saved.map(function (x) { return x.group; }).join(', ');
+                    setMsg('save failed on ' + b.group.name + ' (validate passed)'
+                        + (done ? '; already saved: ' + done : '; nothing saved')
+                        + ': ' + errText(s), 'danger');
+                    return null;
                 }
-                var b = r.body || {};
-                fqdnInput.value = b.fqdn ? norm(b.fqdn) : fqdn;
-                addrInput.value = trim(b.address || '');
-                var raw = trim(b.vip_build || '');
-                rawUnparsed = null;
-                if (!raw) {
-                    // no stored build: the form stays blank aside from the
-                    // FQDN and the address
-                    resetRows();
-                    writeLimit([]);
-                    storedLine.value = '';
-                    setMsg('no stored build on this IP \u2014 form is blank except SSL Common Name and address', 'muted');
-                } else {
-                    var parsed = parseStored(raw);
-                    if (parsed) {
-                        fillFromStored(parsed);
-                        setMsg('loaded ' + parsed.virtual.length + ' listener(s) from the stored build', 'ok');
-                    } else {
-                        rawUnparsed = raw;
-                        resetRows();
-                        writeLimit([]);
-                        setMsg('stored string did not parse \u2014 raw value shown below; Save overwrites it only after you confirm', 'warn');
-                    }
-                    storedLine.value = raw;
-                }
-                lastFqdn = null; lastAddr = null;
-                checkFqdn(); checkAddress();
-                refreshUI();
-            }).catch(function (e) {
-                busy(false);
-                setMsg('load failed: ' + (e && e.message ? e.message : 'network error'), 'danger');
+                saved.push({ group: b.group.name, body: s.body || {} });
+                return saveEach(builds, i + 1, saved);
             });
         }
-
-        // The stored string doubles as an import box: paste a build string,
-        // press Import, and the form is refilled from it. An unparseable
-        // string only warns \u2014 the textarea and the form stay untouched.
-        function doImport() {
-            var b = parseStored(storedLine.value);
-            if (!b) {
-                setMsg('stored string did not parse \u2014 paste a valid build string to import; the form is unchanged', 'warn');
-                return;
-            }
-            fillFromStored(b);
-            var vs = b.virtual;
-            var first = vs[0] || null;
-            // A build saved with an empty common name carries the VIP
-            // address as the virtual name: importing it leaves the optional
-            // name field empty instead of pasting the address into it.
-            if (first && first.name && norm(first.name) !== norm(first.address)) {
-                fqdnInput.value = norm(first.name);
-            }
-            if (first && first.address) addrInput.value = trim(first.address);
-            rawUnparsed = null;
-            setMsg('imported ' + vs.length + ' listener(s) from the stored string', 'ok');
-            checkFqdn(); checkAddress();
-            refreshUI();
-        }
-
-        // ---------- save ----------
 
         function doSave() {
             if (busyFlag) return;
             var res = buildObject();
-            if (!res.build) {
+            if (!res.builds.length) {
                 setMsg('cannot save yet: ' + (res.errs[0] || 'form incomplete'), 'danger');
                 return;
             }
-            if (rawUnparsed) {
-                if (!window.confirm('The existing stored string did not parse and will be overwritten by this save. Continue?')) {
-                    return;
-                }
-            }
+
             busy(true, 'Saving');
-            apiCall('POST', 'action=validate', res.build).then(function (v) {
-                if (v.status !== 200) {
-                    busy(false);
-                    setMsg('validate rejected the build (nothing saved): ' + errText(v), 'danger');
-                    return;
-                }
-                if (v.body && v.body.vip_build) storedLine.value = v.body.vip_build;
-                return apiCall('POST', 'action=save', res.build).then(function (s) {
-                    busy(false);
-                    if (s.status !== 200) {
-                        setMsg('save failed (validate passed): ' + errText(s), 'danger');
-                        return;
+
+            var checks = res.builds.map(function (b) {
+                return apiCall('POST', 'action=validate', b.body);
+            });
+
+            Promise.all(checks).then(function (vs) {
+                for (var i = 0; i < vs.length; i++) {
+                    if (vs[i].status !== 200) {
+                        busy(false);
+                        setMsg('validate rejected ' + res.builds[i].group.name
+                            + ' (nothing saved): ' + errText(vs[i]), 'danger');
+                        return null;
                     }
-                    var b = s.body || {};
-                    rawUnparsed = null;
-                    storedLine.value = b.vip_build || JSON.stringify(res.build);
-                    setMsg('saved \u2014 IP id ' + (b.id === undefined ? '?' : b.id) +
-                        ', DNS record id ' + (b.dns_id === undefined ? '?' : b.dns_id), 'ok');
-                    lastFqdn = null; lastAddr = null;
-                    checkFqdn(); checkAddress();
-                    refreshUI();
+                }
+                return saveEach(res.builds, 0, []);
+            }).then(function (saved) {
+                if (saved === null) return;
+
+                // Tag the rows with one group's service ids; the next build
+                // re-derives each group's own ids from the address copies.
+                var first = saved.length ? (saved[0].body || {}) : {};
+                (first.listeners || []).forEach(function (l) {
+                    Array.prototype.forEach.call(listenersBox.querySelectorAll('.listener-box'), function (box) {
+                        if (box.getAttribute('data-service-id')) return;
+                        var port = trim(box.querySelector('.l-port').value);
+                        if (String(l.name || '').indexOf('_' + port + '_vs') !== -1) {
+                            box.setAttribute('data-service-id', String(l.service_id));
+                        }
+                    });
                 });
+
+                var bits = saved.map(function (d) {
+                    var b = d.body, parts = [];
+                    if (b.created && b.created.length) parts.push('created ' + b.created.join(', '));
+                    if (b.updated && b.updated.length) parts.push('updated ' + b.updated.join(', '));
+                    if (b.redirect && b.redirect.length) { redirectKnown = true; parts.push('tcp/80 redirect ' + b.redirect.join(', ')); }
+                    return d.group + (parts.length ? ': ' + parts.join(' \u00b7 ') : ': no changes');
+                });
+
+                busy(false);
+                setMsg('saved \u2014 ' + (bits.join(' \u00b7 ') || 'no changes'), 'ok');
+                lastFqdn = null; lastAddr = null;
+                keepGroupChecks = true;
+                checkFqdn(); checkAddress();
+                refreshUI();
             }).catch(function (e) {
                 busy(false);
                 setMsg('save failed: ' + (e && e.message ? e.message : 'network error'), 'danger');
             });
         }
 
-        // ---------- misc ----------
+        function doDeleteService(serviceId, box) {
+            busy(true, 'Deleting');
+            apiCall('POST', 'action=delete', { service_id: serviceId }).then(function (r) {
+                busy(false);
+                if (r.status !== 200) {
+                    setMsg('delete failed: ' + errText(r), 'danger');
+                    return;
+                }
+                var ids = (r.body && r.body.deleted) || [];
+                if (box) box.remove();
+                setMsg('deleted service(s) ' + (ids.join(', ') || '(none)'), 'ok');
+                refreshUI();
+            }).catch(function (e) {
+                busy(false);
+                setMsg('delete failed: ' + (e && e.message ? e.message : 'network error'), 'danger');
+            });
+        }
 
+        
         function busy(flag, label) {
             busyFlag = flag;
             if (flag) setBadge(label || 'Running', 'b-warn');
@@ -1566,41 +1627,75 @@ nb_chrome_topnav('vips');
         function doClear() {
             fqdnInput.value = '';
             addrInput.value = '';
-            writeLimit([]);
+            setCheckedGroups([]);
             resetRows();
-            rawUnparsed = null;
-            fqdnState = 'idle'; fqdnCount = 0; lastFqdn = null;
-            addrState = 'idle'; addrHasBuild = false; lastAddr = null; addrDetail = '';
+            fqdnState = 'idle'; fqdnCount = 0; fqdnRecord = null; lastFqdn = null;
+            addrState = 'idle'; lastAddr = null; addrDetail = ''; addrGroup = null; addrErr = ''; addrRoleUnset = false;
             fqdnOk.checked = false; addrOk.checked = false;
-            paintFqdn(); paintAddr();
+            addrCount = 0; filledAddr = null;
+            addrCopies = null; addrCopiesDiffer = false;
+            redirectKnown = false;
+            keepGroupChecks = false;
+            paintFqdn(); paintAddr(); paintGroup();
             setMsg('', 'muted');
-            storedLine.value = '';
             setBadge('Idle', '');
             refreshUI();
         }
 
-        // ---------- events ----------
-
         var formPane = $('form-pane');
 
+        var tokenTimer = null;
+        tokenInput.addEventListener('input', function () {
+            saveTok();
+            window.clearTimeout(tokenTimer);
+            tokenTimer = window.setTimeout(function () {
+                groupsFor = null;
+                groupsState = 'idle';
+                loadGroups();
+            }, 450);
+        });
+        tokenInput.addEventListener('change', saveTok);
+
         formPane.addEventListener('input', function (e) {
-            if (e.target === tokenInput) { saveToken(); return; }
             if (e.target === fqdnInput) { scheduleFqdn(); }
-            if (e.target === addrInput) { scheduleAddr(); }
+            if (e.target === addrInput) {
+                // A new address re-decides which groups the copies check.
+                keepGroupChecks = false;
+                scheduleAddr();
+            }
             refreshUI();
         });
 
         formPane.addEventListener('change', function (e) {
-            if (e.target === tokenInput) { saveToken(); return; }
+            // Checking a group is a write target, not a new address lookup:
+            // the checked set is the operator's until the address changes.
+            if (e.target && e.target.classList && e.target.classList.contains('group-box')) {
+                keepGroupChecks = true;
+                paintGroup();
+                // A mixed 409 or another group's assignment can be settled by
+                // the check itself, so only those states re-run the lookup.
+                if (addrState === 'ambiguous' || addrState === 'mismatch') {
+                    lastAddr = null;
+                    checkAddress();
+                }
+            }
             refreshUI();
         });
 
         formPane.addEventListener('click', function (e) {
             var t = e.target;
             if (!(t instanceof Element)) return;
+
             if (t.classList.contains('l-del')) {
-                var b = t.closest('.listener-box');
-                if (b) b.remove();
+                var box = t.closest('.listener-box');
+                if (!box) return;
+                var sid = box.getAttribute('data-service-id');
+                if (sid) {
+                    if (!window.confirm('Delete the saved listener service ' + sid + ' (and its tcp/80 redirect)?')) return;
+                    doDeleteService(parseInt(sid, 10), box);
+                    return;
+                }
+                box.remove();
                 refreshUI();
             } else if (t.classList.contains('m-add')) {
                 var wrap = t.closest('.l-members');
@@ -1618,18 +1713,24 @@ nb_chrome_topnav('vips');
             refreshUI();
         });
 
-        loadBtn.addEventListener('click', doLoad);
-        importBtn.addEventListener('click', doImport);
-        submitBtn.addEventListener('click', doSave);
+                        submitBtn.addEventListener('click', doSave);
         clearBtn.addEventListener('click', doClear);
 
-        // ---------- init ----------
-
-        restoreToken();
         resetRows();
         paintFqdn();
         paintAddr();
+        paintGroup();
         setBadge('Idle', '');
+
+        // A stored token restores the field and runs the same load-groups
+        // path a typed token runs.
+        try {
+            var storedTok = window.localStorage.getItem(TOKEN_KEY);
+            if (storedTok && trim(storedTok)) {
+                tokenInput.value = trim(storedTok);
+            }
+        } catch (e) { /* storage unavailable */ }
+        loadGroups();
         refreshUI();
     })();
     </script>

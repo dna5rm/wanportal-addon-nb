@@ -1,0 +1,21 @@
+# VIP resource API (/nb/api/v1).
+#
+# Real files and directories under this tree pass through untouched; every
+# other path goes to the front controller in index.php. The parent
+# /nb/.htaccess rewrites missing paths to /nb/index.php, but the per-directory
+# rewrite below wins for paths under api/v1 (verified against the running
+# sidecar: GET, PUT and DELETE all reach index.php with REQUEST_URI intact).
+RewriteEngine On
+RewriteBase /nb/api/v1/
+
+# mod_php only sees the Authorization header when Apache hands it over; the
+# portal proxy forwards it, this keeps it visible to the front controller even
+# if the parent .htaccess is not applied.
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^(.*)$ index.php [QSA,L]
+
+AddDefaultCharset UTF-8
+Options -Indexes

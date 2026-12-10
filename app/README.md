@@ -74,12 +74,16 @@ not resolve yet (correct it in NetBox afterwards).
 │   ├── show.php                 # POST /api/show     — retrieve stored cert
 │   ├── import.php               # POST /api/import   — store a CA-signed cert
 │   ├── selfsign.php             # POST /api/selfsign — mint a self-signed cert
-│   └── vip.php                  # /api/vip.php       — VIP builder: lookups, validate, save
+│   ├── vip.php                  # /api/vip.php       — VIP builder: lookups, validate, save
+│   └── v1/
+│       ├── .htaccess            # Rewrites /nb/api/v1/* to index.php
+│       ├── index.php            # VIP resource API, keyed by (group, address, port)
+│       ├── openapi.yaml         # OpenAPI 3.0 contract for the resource API
+│       └── README.md            # Route and status reference
 └── src/
     ├── auth.php                 # Bearer token auth (the token is a NetBox token)
     ├── utils.php                # Shared plumbing: content negotiation, run_script()
     ├── chrome.php               # Shared page chrome for the sidecar web pages
-    ├── vip_profiles.php         # Site-overridable F5 object names for the VIP builder
     ├── ansible/
     │   ├── build.yml            # Playbook: generate/reuse private key, create DNS record, CSR
     │   ├── import.yml           # Playbook: validate signed cert against the key, store it
@@ -97,6 +101,10 @@ The same tree also hosts three more entry points behind the same mount point:
 
 - `vip.php` + `api/vip.php` — the VIP builder page and its API (see
   `docs/SPEC-vipbuilder.md` and `vip-openapi.yaml`)
+- `api/v1/` — the VIP resource API for automation: GET/PUT/DELETE on
+  `/nb/api/v1/vips/{group}/{address}` and one listener delete, keyed by
+  `(FHRP group, address, port)`. See `api/v1/README.md` and `api/v1/openapi.yaml`.
+  It is a separate front controller; the old `?action=` handler is untouched.
 - `reports/` — a NetBox sites table page
 - `cloud-api/` — address reservation API (see `cloud-api/README.md`)
 
