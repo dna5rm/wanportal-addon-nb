@@ -580,6 +580,14 @@ nb_chrome_topnav('vips');
             return s.slice(0, i);
         }
 
+        // Pool members keep any prefix NetBox gave them: it is stripped at the
+        // first '/' and the bare host address is used for lookup and save.
+        function memberBare(s) {
+            s = trim(s);
+            var i = s.indexOf('/');
+            return i === -1 ? s : s.slice(0, i);
+        }
+
         function apiCall(method, qs, body) {
             var headers = {
                 'Accept': 'application/json'
@@ -992,14 +1000,14 @@ nb_chrome_topnav('vips');
         // A pool member is any NetBox IP address; no role gate.
         function checkMemberAddress(row, ok) {
             var a = row.querySelector('.m-addr');
-            var v = trim(a ? a.value : '');
+            var v = memberBare(a ? a.value : '');
             if (!v) { ok.checked = false; refreshUI(); return; }
             apiCall('GET', 'action=address&address=' + encodeURIComponent(v)).then(function (r) {
-                if (trim(a.value) !== v) return;
+                if (memberBare(a.value) !== v) return;
                 ok.checked = (r.status === 200);
                 refreshUI();
             }).catch(function () {
-                if (trim(a.value) !== v) return;
+                if (memberBare(a.value) !== v) return;
                 ok.checked = false;
                 refreshUI();
             });
@@ -1088,12 +1096,14 @@ nb_chrome_topnav('vips');
                 var members = [];
 
                 Array.prototype.forEach.call(box.querySelectorAll('.m-row'), function (row, j) {
-                    var a = trim(row.querySelector('.m-addr').value);
-                    if (!a) return;
-                    if (!isIp(a)) errs.push('listener ' + n + ': member ' + (j + 1) + ' address must be an IP address');
+                    var a = row.querySelector('.m-addr');
+                    var raw = trim(a ? a.value : '');
+                    var a2 = memberBare(raw);
+                    if (!raw) return;
+                    if (!isIp(a2)) errs.push('listener ' + n + ': member ' + (j + 1) + ' address must be an IP address');
                     var okBox = row.querySelector('.lookup-check');
                     if (!okBox || !okBox.checked) errs.push('listener ' + n + ': member ' + (j + 1) + ' address is not in NetBox');
-                    members.push({ address: a });
+                    members.push({ address: a2 });
                 });
 
                 if (!isPort(port)) errs.push('listener ' + n + ': port must be an integer 1-65535');
@@ -1362,7 +1372,7 @@ nb_chrome_topnav('vips');
             a.placeholder = 'member IP';
             a.autocomplete = 'off';
             a.spellcheck = false;
-            a.value = (m && m.address) ? String(m.address) : '';
+            a.value = (m && m.address) ? memberBare(m.address) : '';
             var del = el('button', 'btn m-del', '\u00d7');
             del.type = 'button';
             del.title = 'remove member';

@@ -453,6 +453,7 @@ function vip_listener_row($service) {
                 continue;
             }
             $address = is_array($raw) ? (string)($raw['address'] ?? '') : '';
+            $address = vip_normalize_address($address);
             $members[] = ['id' => $id, 'address' => $address];
             if ($address !== '') {
                 $member_addresses[] = $address;
@@ -536,7 +537,7 @@ function vip_member_resolve($member, $token) {
 
         return [
             'id' => (int)$response['data']['id'],
-            'address' => (string)($response['data']['address'] ?? ''),
+            'address' => vip_normalize_address((string)($response['data']['address'] ?? '')),
             'error' => null,
         ];
     }
@@ -565,7 +566,7 @@ function vip_member_resolve($member, $token) {
 
     return [
         'id' => (int)$ip['id'],
-        'address' => (string)($ip['address'] ?? ''),
+        'address' => vip_normalize_address((string)($ip['address'] ?? '')),
         'error' => null,
     ];
 }
